@@ -1,0 +1,13 @@
+# Local rules for AI agents (not published)
+/AGENTS.md
+
+# Authors' original code (downloaded for reference, not redistributed)
+/external/
+
+# Virtual environment & Python caches
+.venv/
+__pycache__/
+*.py[cod]
+*.nbi
+*.nbc
+.pytest_cache/
