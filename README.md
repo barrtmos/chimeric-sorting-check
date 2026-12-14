@@ -1,0 +1,57 @@
+> 🌐 **English** | [Русский](README.ru.md)
+
+# Michael Levin's Chimeric Arrays: An Independent Check
+
+An independent and deterministic check of the second part of *Taining Zhang, Adam Goldstein, Michael Levin — "Classical Sorting Algorithms as a Model of Morphogenesis"* ([arXiv:2401.05375](https://arxiv.org/abs/2401.05375), *Adaptive Behavior* 2025) — **chimeric arrays**. A follow-up to [morphogenesis-in-bubble-sort](https://github.com/barrtmos/morphogenesis-in-bubble-sort), which checked the first part of the paper on Bubble Sort.
+
+> **The idea in 20 seconds:** the same line of 100 children sorting themselves by height, but now each child has its own "habit" — an **algotype**: some act like Bubble Sort, others like Insertion Sort, others like Selection Sort. A child knows neither its own habit nor its neighbors'; there is no "stick with your own kind" rule anywhere. The authors report that during sorting, children with the same habit temporarily cluster together, and they view this as behavior that is not written in the code.
+>
+> **What this project is about:** checking hands-on whether this picture reproduces, how sound the metric and the control behind it are, and whether it has a simple mechanical explanation.
+
+Work in progress: no results yet.
+
+---
+
+## What the paper claims
+
+1. **A mixed array still gets sorted.** Its sorting time falls between those of its "pure" components.
+2. **Main claim: same-algotype cells cluster together.** The share of same-algotype neighbors is about 50% at the start and at the end, but rises to 65–72% midway. According to the authors, there is no clustering in a control where both "algotypes" are the same rule under different labels.
+3. **Left undisturbed, the clusters persist.** With 100 children of only 10 distinct heights, the clusters last until the end.
+4. **Conflicting goals lead to a compromise.** If half sort ascending and half descending, the array settles into a stable intermediate state.
+
+---
+
+## What we check
+
+* **Reproducibility:** whether the authors' numbers hold on a deterministic engine where every run can be restored from its seed.
+* **Metric and control:** what exactly "share of same-algotype neighbors" measures, and how well the same-rule control separates the effect from chance.
+* **Mechanical explanation:** fast algotypes (e.g. Selection) may take their final places earlier while slower ones are still mixed. That alone could raise the share of same-algotype neighbors without any "attraction".
+
+---
+
+<details>
+<summary><b>Repository structure and environment setup</b></summary>
+
+```text
+.
+├── README.md                  # Project description (English — primary, this file)
+├── README.ru.md               # Project description (Russian)
+├── requirements.txt           # Pinned Python package versions
+│
+└── src/
+    ├── rng.py                 # Deterministic 64-bit SplitMix64 RNG
+    ├── rng_fast.py            # Bit-exact RNG twin for Numba kernels (@njit)
+    └── metrics.py             # Disorder rulers: adjacent-neighbor, inversions, Spearman
+```
+
+The RNG and the rulers are carried over from the previous project without changes to their logic. The algotype rules, the chimeric array engine, the clustering metric and the tests are not written yet.
+
+```bash
+# Set up a virtual environment (Python 3.12+)
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+```
+
+> **About the authors' original code:** all modules in this repository are being written from scratch. The authors' official repository ([`Zhangtaining/cell_research`](https://github.com/Zhangtaining/cell_research)) is used for comparison only and is not included in this project for licensing reasons.
+
+</details>
