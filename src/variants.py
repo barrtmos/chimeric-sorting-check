@@ -27,6 +27,10 @@
    номера; внутри страты — Фишер — Йетс по её позициям в порядке возрастания, как
    ``SplitMix64.shuffle``. Каждый повтор перемешивает реальные метки заново.
 
+6. Встречные цели (задание 10): направление каждой клетки (reverse), правила ↓ буквально как
+   у авторов, остановка no_cells_should_move («frozen»), лимит обменов; плюс активность на
+   финише, monotonicity авторов, τ Кендалла и размах «хвоста». Подробности — в разделе ниже.
+
 5. Общий прогон этапа 5 (задание 09): длина захода, вариант «выбора» с обменом с равными
    (``selection_swap_equal``), явный лимит обменов и причина остановки; вместо снимков
    пишутся позиции обменов, кадры восстанавливаются прокруткой. Плюс диагностика блоков
@@ -50,7 +54,7 @@ import numpy as np
 from numba import njit
 
 from src.cells import LEFT, RIGHT, Action, Attempt, Cell, Reason, Rule, attempt
-from src.checks import check_non_negative, check_queue, check_rng_state, check_seed
+from src.checks import check_int, check_non_negative, check_queue, check_rng_state, check_seed
 from src.engine import DEFAULT_MAX_ATTEMPTS, RunResult, Stop, layout
 from src.engine_fast import (
     ACTIONS,
@@ -59,6 +63,9 @@ from src.engine_fast import (
     NO_TARGET,
     NONE,
     R_AT_POINTER,
+    R_EDGE,
+    R_IN_ORDER,
+    R_OUT_OF_ORDER,
     R_POINTER_OUTSIDE,
     R_PREFIX_UNSORTED,
     R_TARGET_BIGGER,
@@ -1805,3 +1812,860 @@ def value_changes(values: Sequence[int], swap_positions: np.ndarray) -> tuple[in
     vals = np.array(values, dtype=np.int64)
     last = _value_changes(vals, np.asarray(swap_positions, dtype=np.int64).reshape(-1, 2))
     return int(last), vals
+
+
+# ---------------------------------------------------------------------------
+# Встречные цели: направление каждой клетки (задание 10)
+# ---------------------------------------------------------------------------
+#
+# У каждой клетки своё направление: reverse = False — по возрастанию (↑), True — по убыванию
+# (↓). Направление движется вместе с клеткой. Правила при reverse = True — буквально как в
+# коде авторов (BubbleSortCell, InsertionSortCell, SelectionSortCell):
+#
+# * Пузырёк ↓: справа — обмен, если сосед строго больше; слева — если строго меньше.
+#   should_move: хотя бы один сосед нарушает убывание.
+# * Вставка ↓: префикс 0..pos−1 упорядочен по НЕВОЗРАСТАНИЮ (иначе ничего); смотрит
+#   по-прежнему влево, обмен, если её значение строго больше левого соседа.
+#   should_move: префикс невозрастающий, pos > 0 и значение больше левого.
+# * Выбор ↓: указатель стартует с N − 1. pointer == pos или указатель вне [0, N − 1] —
+#   ничего. Сравнение то же, что у ↑: если значение >= значения под указателем, указатель
+#   сдвигается на −1 (у ↑ на +1), иначе — обмен с хозяином позиции указателя.
+#   should_move: 0 <= pointer < N и pointer != pos.
+# При reverse = False правила — базовые (``cells.attempt`` / ``engine_fast._attempt``).
+#
+# Инвариант «указатель не правее своей клетки» при встречных целях не выполняется, поэтому
+# очередь проверяется без него (указатель — любое целое). Обмены «выбора» считаются
+# отдельно: всего, «с обратной стороны» (у ↑ при pointer > pos, у ↓ при pointer < pos) и
+# сдвиги указателя.
+#
+# Остановка — по первому из событий:
+#   «frozen» — ни одна клетка не хочет ходить (no_cells_should_move авторов); при таком
+#              состоянии ни одна попытка не меняет ни очередь, ни указатели;
+#   «sorted» — только при stop_when_sorted = True: значения упорядочены по неубыванию
+#              (для сверки с базовым движком и режимом заходов);
+#   «swap_limit» — достигнут max_swaps; «attempt_limit» — достигнут max_attempts.
+# Состояние «замороженности» пересчитывается после каждой попытки, изменившей очередь или
+# указатель (попытка без действия его не меняет), и проверяется до первой попытки.
+# Расход ГСЧ — как в режиме заходов: при всех reverse = False и stop_when_sorted = True прогон
+# побитно совпадает с ``run_bursts`` (а при burst_limit = 1 — с базовым движком), пока не
+# встретится замороженное неотсортированное состояние (у базового движка его не бывает на
+# проверенных раскладах).
+
+DIR_STOP_REASONS = ("frozen", "sorted", "swap_limit", "attempt_limit")
+UP, DOWN = 0, 1
+NO_POINTER = -(2**62)
+"""Метка «указателя нет» в истории близнеца: −1 при встречных целях — настоящий указатель."""
+SEL_SWAPS, SEL_REVERSE_SIDE, SEL_POINTER_MOVES = range(3)
+SEL_FIELDS = ("swaps", "reverse_side_swaps", "pointer_moves")
+
+
+def start_pointer(n: int, reverse: bool) -> int:
+    """Стартовый указатель «выбора»: 0 у ↑, N − 1 у ↓ (как ideal_position у авторов)."""
+    return n - 1 if reverse else 0
+
+
+def check_directional(cells: Sequence[Cell], directions: Sequence[bool]) -> None:
+    """Очередь со встречными целями: поля как у ``check_queue``, но указатель — любое целое."""
+    if len(directions) != len(cells):
+        raise ValueError(f"направлений {len(directions)}, а клеток {len(cells)}")
+    for d in directions:
+        if not isinstance(d, (bool, np.bool_)):
+            raise ValueError(f"направление должно быть bool, получено {d!r}")
+    for cell in cells:
+        if isinstance(cell, Cell) and cell.rule is Rule.SELECTION:
+            check_int("указатель", cell.pointer)
+    check_queue([replace(c, pointer=0) if isinstance(c, Cell) and c.rule is Rule.SELECTION else c
+                 for c in cells])
+
+
+def _mk_attempt(cell: Cell, position: int, target: int | None, action: Action, reason: Reason,
+                partner: int | None = None, pointer_before: int | None = None) -> Attempt:
+    return Attempt(initiator=cell.cell_id, rule=cell.rule, position=position, target=target,
+                   action=action, reason=reason, partner=partner, pointer_before=pointer_before,
+                   pointer_after=cell.pointer)
+
+
+def attempt_directional(cells: list[Cell], position: int, side: int | None, reverse: bool) -> Attempt:
+    """Одна попытка клетки с направлением ``reverse``; при False — базовое ``cells.attempt``."""
+    if not reverse:
+        return attempt(cells, position, side)
+    n = len(cells)
+    if not 0 <= position < n:
+        raise IndexError(f"позиция {position} вне очереди длины {n}")
+    cell = cells[position]
+    if cell.rule is Rule.BUBBLE:
+        if side not in (LEFT, RIGHT):
+            raise ValueError("для пузырька сторона задаётся явно: LEFT или RIGHT")
+        target = position + side
+        if not 0 <= target < n:
+            return _mk_attempt(cell, position, None, Action.NONE, Reason.EDGE)
+        other = cells[target]
+        out_of_order = cell.value < other.value if side == RIGHT else cell.value > other.value
+        if not out_of_order:
+            return _mk_attempt(cell, position, target, Action.NONE, Reason.IN_ORDER)
+        cells[position], cells[target] = other, cell
+        return _mk_attempt(cell, position, target, Action.SWAP, Reason.OUT_OF_ORDER, other.cell_id)
+    if side is not None:
+        raise ValueError("сторона задаётся только для пузырька")
+    if cell.rule is Rule.INSERTION:
+        for i in range(1, position):
+            if cells[i].value > cells[i - 1].value:
+                return _mk_attempt(cell, position, None, Action.NONE, Reason.PREFIX_UNSORTED)
+        if position == 0:
+            return _mk_attempt(cell, position, None, Action.NONE, Reason.EDGE)
+        target = position - 1
+        other = cells[target]
+        if not cell.value > other.value:
+            return _mk_attempt(cell, position, target, Action.NONE, Reason.IN_ORDER)
+        cells[position], cells[target] = other, cell
+        return _mk_attempt(cell, position, target, Action.SWAP, Reason.OUT_OF_ORDER, other.cell_id)
+    pointer = cell.pointer
+    assert pointer is not None
+    if pointer == position:
+        return _mk_attempt(cell, position, pointer, Action.NONE, Reason.AT_POINTER, pointer_before=pointer)
+    if not 0 <= pointer < n:
+        return _mk_attempt(cell, position, None, Action.NONE, Reason.POINTER_OUTSIDE, pointer_before=pointer)
+    other = cells[pointer]
+    if cell.value >= other.value:  # сравнение у авторов не развёрнуто
+        cell.pointer = pointer - 1
+        return _mk_attempt(cell, position, pointer, Action.POINTER, Reason.TARGET_NOT_BIGGER,
+                           pointer_before=pointer)
+    cells[position], cells[pointer] = other, cell
+    return _mk_attempt(cell, position, pointer, Action.SWAP, Reason.TARGET_BIGGER, other.cell_id,
+                       pointer_before=pointer)
+
+
+def _prefix_ends(values: Sequence[int]) -> tuple[int, int]:
+    """(up, down): префиксы 0..up−1 неубывающий и 0..down−1 невозрастающий — наибольшие."""
+    n = len(values)
+    up = down = min(n, 1)
+    while up < n and values[up] >= values[up - 1]:
+        up += 1
+    while down < n and values[down] <= values[down - 1]:
+        down += 1
+    return up, down
+
+
+def should_move(cells: Sequence[Cell], position: int, reverse: bool,
+                prefix_ends: tuple[int, int] | None = None) -> bool:
+    """``should_move`` авторов для клетки на ``position`` с направлением ``reverse``."""
+    n = len(cells)
+    cell = cells[position]
+    v = cell.value
+    if cell.rule is Rule.BUBBLE:
+        if reverse:
+            return (position > 0 and v > cells[position - 1].value) or (
+                position < n - 1 and v < cells[position + 1].value)
+        return (position > 0 and v < cells[position - 1].value) or (
+            position < n - 1 and v > cells[position + 1].value)
+    if cell.rule is Rule.INSERTION:
+        if position == 0:
+            return False
+        up, down = prefix_ends if prefix_ends is not None else _prefix_ends([c.value for c in cells])
+        left = cells[position - 1].value
+        return (position <= down and v > left) if reverse else (position <= up and v < left)
+    pointer = cell.pointer
+    return pointer is not None and 0 <= pointer < n and pointer != position
+
+
+def moving_cells(cells: Sequence[Cell], directions: Sequence[bool]) -> list[int]:
+    """Позиции клеток, которые хотят ходить (``directions`` — по текущим позициям)."""
+    ends = _prefix_ends([c.value for c in cells])
+    return [p for p in range(len(cells)) if should_move(cells, p, bool(directions[p]), ends)]
+
+
+def no_cells_should_move(cells: Sequence[Cell], directions: Sequence[bool]) -> bool:
+    """Условие остановки авторов: ни одна клетка не хочет ходить."""
+    return not moving_cells(cells, directions)
+
+
+def can_act_directional(cells: Sequence[Cell], position: int, last_swap: bool, reverse: bool) -> bool:
+    """Продолжение захода: как ``can_act``, но с направлением клетки.
+
+    У вставки — «последняя попытка была обменом и левый сосед нарушает её порядок»: после
+    обмена префикс слева остаётся упорядоченным, так что это и есть её should_move.
+    """
+    if cells[position].rule is Rule.INSERTION:
+        if not last_swap or position == 0:
+            return False
+        v, left = cells[position].value, cells[position - 1].value
+        return v > left if reverse else v < left
+    return should_move(cells, position, reverse)
+
+
+@dataclass(frozen=True)
+class DirectionalRun:
+    """Итог прогона со встречными целями.
+
+    ``directions_start`` / ``directions_final`` — направления по позициям на старте и на
+    финише; ``selection_stats[d]`` (d = 0 ↑, 1 ↓) — поля ``SEL_FIELDS`` для клеток «выбора».
+    Остальное — как у ``VariantRun``.
+    """
+
+    result: RunResult
+    stop_reason: str
+    swap_positions: np.ndarray
+    history: list[BurstStep] | None
+    stats: np.ndarray
+    swap_hist: np.ndarray
+    selection_stats: np.ndarray
+    directions_start: tuple[bool, ...]
+    directions_final: tuple[bool, ...]
+    label_order: tuple[int, ...]
+
+
+def _dir_capacity(cells: Sequence[Cell], directions: Sequence[bool], max_swaps: int | None) -> int:
+    if max_swaps is not None:
+        check_non_negative("лимит обменов", max_swaps)
+        return max_swaps
+    if any(directions):
+        raise ValueError("при встречных целях нужен явный лимит обменов max_swaps")
+    return inversions([c.value for c in cells])
+
+
+def _dir_stop_reason(frozen: bool, sorted_stop: bool, swaps: int, limit: int) -> str:
+    if sorted_stop:
+        return "sorted"
+    if frozen:
+        return "frozen"
+    if swaps >= limit:
+        return "swap_limit"
+    return "attempt_limit"
+
+
+def run_directional(
+    cells: list[Cell],
+    directions: Sequence[bool],
+    rng: SplitMix64,
+    *,
+    burst_limit: int = 1,
+    max_swaps: int | None = None,
+    stop_when_sorted: bool = False,
+    seed: int | None = None,
+    max_attempts: int = DEFAULT_MAX_ATTEMPTS,
+    record_snapshots: bool = False,
+    record_history: bool = False,
+) -> DirectionalRun:
+    """Эталон на Python: прогон со встречными целями над ``cells`` (меняется на месте).
+
+    ``directions[p]`` — направление клетки на стартовой позиции p. Указатели «выбора»
+    берутся как есть (стартовые 0 / N − 1 ставит ``run_seed_directional``).
+    """
+    check_directional(cells, directions)
+    check_non_negative("лимит попыток", max_attempts)
+    check_burst_limit(burst_limit)
+    capacity = _dir_capacity(cells, directions, max_swaps)
+    limit = NO_SWAP_LIMIT if max_swaps is None else max_swaps
+    label_order = tuple(sorted({c.label for c in cells}))
+    code = {label: i for i, label in enumerate(label_order)}
+
+    n = len(cells)
+    start = tuple(replace(c) for c in cells)
+    rng_start = rng.state
+    reverse_of = {c.cell_id: bool(d) for c, d in zip(cells, directions)}
+    history: list[BurstStep] | None = [] if record_history else None
+    stats = np.zeros((len(label_order), len(BS_FIELDS)), dtype=np.int64)
+    swap_hist = np.zeros((len(label_order), n + 1), dtype=np.int64)
+    sel = np.zeros((2, len(SEL_FIELDS)), dtype=np.int64)
+    positions: list[tuple[int, int]] = []
+
+    def dirs_now() -> list[bool]:
+        return [reverse_of[c.cell_id] for c in cells]
+
+    bad = [cells[i].value > cells[i + 1].value for i in range(n - 1)]
+    unsorted_pairs = sum(bad)
+    frozen = no_cells_should_move(cells, dirs_now())
+    attempts = swaps = bursts = 0
+
+    def finished() -> bool:
+        return (frozen or (stop_when_sorted and unsorted_pairs == 0) or attempts >= max_attempts
+                or swaps >= limit)
+
+    while not finished():
+        bursts += 1
+        rng_before = rng.state
+        position = rng.rand_below(n)
+        c = code[cells[position].label]
+        step = 0
+        burst_swaps = 0
+        cut = False
+        while True:
+            if step > 0:
+                rng_before = rng.state
+            attempts += 1
+            step += 1
+            side = None
+            if cells[position].rule is Rule.BUBBLE:
+                side = RIGHT if rng.rand_bit() else LEFT
+            before = position
+            reverse = reverse_of[cells[position].cell_id]
+            result = attempt_directional(cells, position, side, reverse)
+            swapped = result.action is Action.SWAP
+            if result.rule is Rule.SELECTION:
+                d = DOWN if reverse else UP
+                if swapped:
+                    sel[d, SEL_SWAPS] += 1
+                    assert result.target is not None
+                    if (result.target < position) if reverse else (result.target > position):
+                        sel[d, SEL_REVERSE_SIDE] += 1
+                elif result.action is Action.POINTER:
+                    sel[d, SEL_POINTER_MOVES] += 1
+            if swapped:
+                assert result.target is not None
+                if len(positions) >= capacity:
+                    raise RuntimeError("обменов больше, чем вмещает буфер: нарушено свойство движка")
+                swaps += 1
+                burst_swaps += 1
+                for k in {position - 1, position, result.target - 1, result.target}:
+                    if 0 <= k < n - 1:
+                        now = cells[k].value > cells[k + 1].value
+                        unsorted_pairs += now - bad[k]
+                        bad[k] = now
+                positions.append((min(position, result.target), max(position, result.target)))
+                position = result.target
+            if result.action is not Action.NONE:
+                frozen = no_cells_should_move(cells, dirs_now())
+            if history is not None:
+                history.append(BurstStep(
+                    index=attempts, burst=bursts, step=step, rng_before=rng_before,
+                    position=before, side=side, initiator=result.initiator,
+                    action=result.action, reason=result.reason, target=result.target,
+                    partner=result.partner, pointer_before=result.pointer_before,
+                    pointer_after=result.pointer_after, swaps=swaps, rng_after=rng.state,
+                    order=tuple(x.cell_id for x in cells),
+                ))
+            if finished():
+                break
+            if not can_act_directional(cells, position, swapped, reverse):
+                break
+            if step >= burst_limit:
+                cut = True
+                break
+        stats[c, BS_BURSTS] += 1
+        stats[c, BS_WITH_SWAP] += burst_swaps > 0
+        stats[c, BS_ATTEMPTS_SUM] += step
+        stats[c, BS_ATTEMPTS_MAX] = max(stats[c, BS_ATTEMPTS_MAX], step)
+        stats[c, BS_SWAPS_SUM] += burst_swaps
+        stats[c, BS_SWAPS_MAX] = max(stats[c, BS_SWAPS_MAX], burst_swaps)
+        stats[c, BS_CUT] += cut
+        swap_hist[c, min(burst_swaps, n)] += 1
+
+    sorted_stop = stop_when_sorted and unsorted_pairs == 0
+    swap_positions = np.array(positions, dtype=np.int64).reshape(-1, 2)
+    result_run = RunResult(
+        seed=seed, start=start, rng_start=rng_start, final=cells, rng_final=rng.state,
+        attempts=attempts, swaps=swaps,
+        stop=Stop.SORTED if unsorted_pairs == 0 else Stop.ATTEMPT_LIMIT,
+        max_attempts=max_attempts,
+        snapshots=_snapshots_from([c.cell_id for c in start], swap_positions) if record_snapshots else None,
+        history=None,
+    )
+    return DirectionalRun(result_run, _dir_stop_reason(frozen, sorted_stop, swaps, limit), swap_positions,
+                          history, stats, swap_hist, sel, tuple(bool(d) for d in directions),
+                          tuple(dirs_now()), label_order)
+
+
+@njit(cache=True)
+def _attempt_dir(ids, values, rules, codes, pointers, dirs, position, side):
+    """Как ``attempt_directional``; при dirs[position] == 0 — ядро базового движка."""
+    if dirs[position] == 0:
+        action, reason, target, partner, p_before, p_after = _attempt(
+            ids, values, rules, codes, pointers, position, side)
+        if action == SWAP:
+            dirs[position], dirs[target] = dirs[target], dirs[position]
+        return action, reason, target, partner, p_before, p_after
+    n = values.shape[0]
+    rule = rules[position]
+    value = values[position]
+    if rule == BUBBLE:
+        target = position + side
+        if target < 0 or target >= n:
+            return NONE, R_EDGE, -1, -1, -1, -1
+        if side == 1:
+            out_of_order = value < values[target]
+        else:
+            out_of_order = value > values[target]
+        if not out_of_order:
+            return NONE, R_IN_ORDER, target, -1, -1, -1
+        partner = ids[target]
+        _swap(ids, values, rules, codes, pointers, position, target)
+        dirs[position], dirs[target] = dirs[target], dirs[position]
+        return SWAP, R_OUT_OF_ORDER, target, partner, -1, -1
+    if rule == INSERTION:
+        for i in range(1, position):
+            if values[i] > values[i - 1]:
+                return NONE, R_PREFIX_UNSORTED, -1, -1, -1, -1
+        if position == 0:
+            return NONE, R_EDGE, -1, -1, -1, -1
+        target = position - 1
+        if not value > values[target]:
+            return NONE, R_IN_ORDER, target, -1, -1, -1
+        partner = ids[target]
+        _swap(ids, values, rules, codes, pointers, position, target)
+        dirs[position], dirs[target] = dirs[target], dirs[position]
+        return SWAP, R_OUT_OF_ORDER, target, partner, -1, -1
+    pointer = pointers[position]
+    if pointer == position:
+        return NONE, R_AT_POINTER, pointer, -1, pointer, pointer
+    if pointer < 0 or pointer >= n:
+        return NONE, R_POINTER_OUTSIDE, -1, -1, pointer, pointer
+    if value >= values[pointer]:
+        pointers[position] = pointer - 1
+        return POINTER, R_TARGET_NOT_BIGGER, pointer, -1, pointer, pointer - 1
+    partner = ids[pointer]
+    _swap(ids, values, rules, codes, pointers, position, pointer)
+    dirs[position], dirs[pointer] = dirs[pointer], dirs[position]
+    return SWAP, R_TARGET_BIGGER, pointer, partner, pointer, pointer
+
+
+@njit(cache=True)
+def _should_move_dir(values, rules, pointers, dirs, position, up, down):
+    n = values.shape[0]
+    v = values[position]
+    rule = rules[position]
+    if rule == BUBBLE:
+        if dirs[position] == 1:
+            return (position > 0 and v > values[position - 1]) or (
+                position < n - 1 and v < values[position + 1])
+        return (position > 0 and v < values[position - 1]) or (
+            position < n - 1 and v > values[position + 1])
+    if rule == INSERTION:
+        if position == 0:
+            return False
+        if dirs[position] == 1:
+            return position <= down and v > values[position - 1]
+        return position <= up and v < values[position - 1]
+    pointer = pointers[position]
+    return 0 <= pointer < n and pointer != position
+
+
+@njit(cache=True)
+def _prefix_ends_fast(values):
+    n = values.shape[0]
+    up = min(n, 1)
+    while up < n and values[up] >= values[up - 1]:
+        up += 1
+    down = min(n, 1)
+    while down < n and values[down] <= values[down - 1]:
+        down += 1
+    return up, down
+
+
+@njit(cache=True)
+def _frozen_dir(values, rules, pointers, dirs):
+    up, down = _prefix_ends_fast(values)
+    for p in range(values.shape[0]):
+        if _should_move_dir(values, rules, pointers, dirs, p, up, down):
+            return False
+    return True
+
+
+@njit(cache=True)
+def _can_act_dir(values, rules, pointers, dirs, position, last_swap):
+    if rules[position] == INSERTION:
+        if not last_swap or position == 0:
+            return False
+        if dirs[position] == 1:
+            return values[position] > values[position - 1]
+        return values[position] < values[position - 1]
+    return _should_move_dir(values, rules, pointers, dirs, position, 0, 0)
+
+
+@njit(cache=True)
+def _run_directional(
+    ids, values, rules, codes, pointers, dirs, state, max_attempts, burst_limit, max_swaps,
+    stop_when_sorted, swap_buf, stats, swap_hist, sel,
+    record_history, hist_int, hist_rng, hist_ids,
+):
+    """Цикл со встречными целями. Возвращает (попытки, обмены, неупорядоченных пар,
+    заморожена ли очередь, состояние ГСЧ, статус)."""
+    n = values.shape[0]
+    bad = np.zeros(max(n - 1, 0), dtype=np.bool_)
+    unsorted_pairs = 0
+    for k in range(n - 1):
+        if values[k] > values[k + 1]:
+            bad[k] = True
+            unsorted_pairs += 1
+    frozen = _frozen_dir(values, rules, pointers, dirs)
+
+    attempts = 0
+    swaps = 0
+    bursts = 0
+    status = STATUS_OK
+    while (not frozen and not (stop_when_sorted and unsorted_pairs == 0) and attempts < max_attempts
+           and swaps < max_swaps and status == STATUS_OK):
+        bursts += 1
+        rng_before = state
+        state, position = rng_rand_below(state, n)
+        c = codes[position]
+        step = 0
+        burst_swaps = 0
+        cut = False
+        while True:
+            if record_history and attempts >= hist_int.shape[0]:
+                status = STATUS_HISTORY_FULL
+                break
+            if step > 0:
+                rng_before = state
+            attempts += 1
+            step += 1
+            side = 0
+            if rules[position] == BUBBLE:
+                state, bit = rng_rand_bit(state)
+                side = 1 if bit == 1 else -1
+            before = position
+            initiator = ids[position]
+            rule = rules[position]
+            reverse = dirs[position]
+            action, reason, target, partner, p_before, p_after = _attempt_dir(
+                ids, values, rules, codes, pointers, dirs, position, side
+            )
+            swapped = action == SWAP
+            if rule != SELECTION:
+                p_before = NO_POINTER
+                p_after = NO_POINTER
+            else:
+                if swapped:
+                    sel[reverse, 0] += 1
+                    if (target < position) if reverse == 1 else (target > position):
+                        sel[reverse, 1] += 1
+                elif action == POINTER:
+                    sel[reverse, 2] += 1
+            if swapped:
+                if swaps >= swap_buf.shape[0]:
+                    status = STATUS_SNAPSHOTS_FULL
+                    break
+                swap_buf[swaps, 0] = min(position, target)
+                swap_buf[swaps, 1] = max(position, target)
+                swaps += 1
+                burst_swaps += 1
+                for k in (position - 1, position, target - 1, target):
+                    if 0 <= k < n - 1:
+                        now = values[k] > values[k + 1]
+                        if now != bad[k]:
+                            unsorted_pairs += 1 if now else -1
+                            bad[k] = now
+                position = target
+            if action != NONE:
+                frozen = _frozen_dir(values, rules, pointers, dirs)
+            if record_history:
+                row = attempts - 1
+                hist_rng[row, 0] = rng_before
+                hist_rng[row, 1] = state
+                hist_int[row, 0] = bursts
+                hist_int[row, 1] = step
+                hist_int[row, 2] = before
+                hist_int[row, 3] = side
+                hist_int[row, 4] = action
+                hist_int[row, 5] = reason
+                hist_int[row, 6] = initiator
+                hist_int[row, 7] = target
+                hist_int[row, 8] = partner
+                hist_int[row, 9] = p_before
+                hist_int[row, 10] = p_after
+                hist_int[row, 11] = swaps
+                hist_ids[row, :] = ids
+            if (frozen or (stop_when_sorted and unsorted_pairs == 0) or attempts >= max_attempts
+                    or swaps >= max_swaps):
+                break
+            if not _can_act_dir(values, rules, pointers, dirs, position, swapped):
+                break
+            if step >= burst_limit:
+                cut = True
+                break
+        stats[c, 0] += 1
+        if burst_swaps > 0:
+            stats[c, 1] += 1
+        stats[c, 2] += step
+        if step > stats[c, 3]:
+            stats[c, 3] = step
+        stats[c, 4] += burst_swaps
+        if burst_swaps > stats[c, 5]:
+            stats[c, 5] = burst_swaps
+        if cut:
+            stats[c, 6] += 1
+        swap_hist[c, min(burst_swaps, n)] += 1
+
+    return attempts, swaps, unsorted_pairs, frozen, state, status
+
+
+def run_directional_fast(
+    cells: list[Cell],
+    directions: Sequence[bool],
+    rng_state: int,
+    *,
+    burst_limit: int = 1,
+    max_swaps: int | None = None,
+    stop_when_sorted: bool = False,
+    seed: int | None = None,
+    max_attempts: int = DEFAULT_MAX_ATTEMPTS,
+    record_snapshots: bool = False,
+    record_history: bool = False,
+    history_capacity: int = DEFAULT_HISTORY_CAPACITY,
+) -> DirectionalRun:
+    """Как ``run_directional``, но цикл — в Numba (очередь ``cells`` не меняется)."""
+    check_directional(cells, directions)
+    check_rng_state(rng_state)
+    check_non_negative("лимит попыток", max_attempts)
+    check_non_negative("ёмкость истории", history_capacity)
+    check_burst_limit(burst_limit)
+    if not isinstance(stop_when_sorted, bool):
+        raise ValueError("stop_when_sorted должно быть bool")
+    capacity = _dir_capacity(cells, directions, max_swaps)
+    limit = NO_SWAP_LIMIT if max_swaps is None else max_swaps
+    label_order = tuple(sorted({c.label for c in cells}))
+    code = {label: i for i, label in enumerate(label_order)}
+
+    n = len(cells)
+    start = tuple(replace(c) for c in cells)
+    ids = np.array([c.cell_id for c in cells], dtype=np.int64)
+    values = np.array([c.value for c in cells], dtype=np.int64)
+    rules = np.array([RULE_CODES[c.rule] for c in cells], dtype=np.int64)
+    codes = np.array([code[c.label] for c in cells], dtype=np.int64)
+    pointers = np.array([-1 if c.pointer is None else c.pointer for c in cells], dtype=np.int64)
+    dirs = np.array([1 if d else 0 for d in directions], dtype=np.int64)
+
+    swap_buf = np.zeros((capacity, 2), dtype=np.int64)
+    stats = np.zeros((len(label_order), len(BS_FIELDS)), dtype=np.int64)
+    swap_hist = np.zeros((len(label_order), n + 1), dtype=np.int64)
+    sel = np.zeros((2, len(SEL_FIELDS)), dtype=np.int64)
+    hist_rows = min(max_attempts, history_capacity) if record_history else 0
+    hist_int = np.zeros((hist_rows, BH_COLUMNS), dtype=np.int64)
+    hist_rng = np.zeros((hist_rows, 2), dtype=np.uint64)
+    hist_ids = np.zeros((hist_rows, n), dtype=np.int64)
+
+    attempts, swaps, unsorted_pairs, frozen, state, status = _run_directional(
+        ids, values, rules, codes, pointers, dirs, np.uint64(rng_state), max_attempts, burst_limit,
+        limit, stop_when_sorted, swap_buf, stats, swap_hist, sel,
+        record_history, hist_int, hist_rng, hist_ids,
+    )
+    if status == STATUS_SNAPSHOTS_FULL:
+        raise RuntimeError("обменов больше, чем вмещает буфер: нарушено свойство движка")
+    if status == STATUS_HISTORY_FULL:
+        raise RuntimeError(f"история не поместилась в {hist_rows} попыток; увеличьте history_capacity")
+
+    by_id = {c.cell_id: c for c in cells}
+    final = []
+    for k in range(n):
+        base = by_id[int(ids[k])]
+        pointer = int(pointers[k])
+        final.append(replace(base, pointer=None if base.pointer is None else pointer))
+    a, s = int(attempts), int(swaps)
+    swap_positions = swap_buf[:s].copy()
+    sorted_stop = stop_when_sorted and int(unsorted_pairs) == 0
+    result = RunResult(
+        seed=seed, start=start, rng_start=int(rng_state), final=final, rng_final=int(state),
+        attempts=a, swaps=s, stop=Stop.SORTED if unsorted_pairs == 0 else Stop.ATTEMPT_LIMIT,
+        max_attempts=max_attempts,
+        snapshots=_snapshots_from([c.cell_id for c in start], swap_positions) if record_snapshots else None,
+        history=None,
+    )
+    history = _decode_directional(hist_int[:a], hist_rng[:a], hist_ids[:a]) if record_history else None
+    return DirectionalRun(result, _dir_stop_reason(bool(frozen), sorted_stop, s, limit), swap_positions,
+                          history, stats, swap_hist, sel, tuple(bool(d) for d in directions),
+                          tuple(bool(d) for d in dirs), label_order)
+
+
+def _decode_directional(hist_int: np.ndarray, hist_rng: np.ndarray, hist_ids: np.ndarray) -> list[BurstStep]:
+    """Как ``_decode_bursts``, но «указателя нет» — ``NO_POINTER`` (−1 бывает настоящим)."""
+    has = hist_int[:, BH_POINTER_BEFORE] != NO_POINTER
+    steps = _decode_bursts(hist_int, hist_rng, hist_ids)
+    out = []
+    for step, row, ok in zip(steps, hist_int, has):
+        if ok:
+            step = replace(step, pointer_before=int(row[BH_POINTER_BEFORE]),
+                           pointer_after=int(row[BH_POINTER_AFTER]))
+        else:
+            step = replace(step, pointer_before=None, pointer_after=None)
+        out.append(step)
+    return out
+
+
+def random_directions(n: int, rng: SplitMix64, down: int | None = None) -> list[bool]:
+    """Случайная раздача направлений без повторов: ровно ``down`` клеток ↓ (по умолчанию
+    n // 2), список [False]·(n − down) + [True]·down перемешивается ``rng.shuffle``."""
+    k = n // 2 if down is None else down
+    if not 0 <= k <= n:
+        raise ValueError(f"число клеток ↓ должно быть от 0 до {n}, получено {k}")
+    dirs = [False] * (n - k) + [True] * k
+    rng.shuffle(dirs)
+    return dirs
+
+
+def run_seed_directional(
+    seed: int,
+    values: Sequence[int],
+    label_counts: Mapping[int, int],
+    rules: Mapping[int, Rule],
+    *,
+    reverse: Mapping[int, bool] | None = None,
+    direction_seed: int | None = None,
+    burst_limit: int = 1,
+    max_swaps: int | None = None,
+    stop_when_sorted: bool = False,
+    fast: bool = True,
+    max_attempts: int = DEFAULT_MAX_ATTEMPTS,
+    record_snapshots: bool = False,
+    record_history: bool = False,
+    history_capacity: int = DEFAULT_HISTORY_CAPACITY,
+) -> DirectionalRun:
+    """Раскладка как у ``engine.run_seed``, затем направления и прогон.
+
+    Направления — либо по метке (``reverse``: метка → bool), либо случайно (``direction_seed``:
+    ``random_directions`` на отдельном ``SplitMix64(direction_seed)``, поток прогона не
+    трогается). Указатели «выбора» ↓ ставятся на N − 1, у ↑ остаются 0.
+    """
+    check_seed(seed)
+    check_burst_limit(burst_limit)
+    if (reverse is None) == (direction_seed is None):
+        raise ValueError("задайте ровно одно: reverse (по метке) или direction_seed (случайно)")
+    rng = SplitMix64(seed)
+    cells = layout(rng, values, label_counts, rules)
+    n = len(cells)
+    if reverse is not None:
+        missing = {c.label for c in cells} - set(reverse)
+        if missing:
+            raise ValueError(f"не задано направление для меток {sorted(missing)}")
+        directions = [bool(reverse[c.label]) for c in cells]
+    else:
+        assert direction_seed is not None
+        check_seed(direction_seed)
+        directions = random_directions(n, SplitMix64(direction_seed))
+    cells = [replace(c, pointer=start_pointer(n, d)) if c.rule is Rule.SELECTION else c
+             for c, d in zip(cells, directions)]
+    kwargs = dict(burst_limit=burst_limit, max_swaps=max_swaps, stop_when_sorted=stop_when_sorted,
+                  seed=seed, max_attempts=max_attempts, record_snapshots=record_snapshots,
+                  record_history=record_history)
+    if fast:
+        return run_directional_fast(cells, directions, rng.state, history_capacity=history_capacity, **kwargs)
+    return run_directional(cells, directions, rng, **kwargs)
+
+
+# ---------------------------------------------------------------------------
+# Диагностика встречных целей: активность на финише, порядок, хвост
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class FinishActivity:
+    """Кто на финише ещё хочет ходить (массивы — по позициям финиша, bool).
+
+    ``moving`` — should_move; ``can_swap`` — следующая попытка этой клетки даст обмен хотя бы
+    при одной стороне монетки (пузырёк, вставка; у «выбора» — значение меньше значения под
+    указателем); ``pointer_only`` — «выбор», который может лишь сдвинуть указатель;
+    ``pointer_outside`` — «выбор» с указателем вне [0, N − 1].
+    """
+
+    moving: np.ndarray
+    can_swap: np.ndarray
+    pointer_only: np.ndarray
+    pointer_outside: np.ndarray
+
+
+def finish_activity(cells: Sequence[Cell], directions: Sequence[bool]) -> FinishActivity:
+    n = len(cells)
+    ends = _prefix_ends([c.value for c in cells])
+    moving = np.zeros(n, dtype=bool)
+    can_swap = np.zeros(n, dtype=bool)
+    pointer_only = np.zeros(n, dtype=bool)
+    outside = np.zeros(n, dtype=bool)
+    for p, cell in enumerate(cells):
+        moving[p] = should_move(cells, p, bool(directions[p]), ends)
+        if cell.rule is Rule.SELECTION:
+            assert cell.pointer is not None
+            outside[p] = not 0 <= cell.pointer < n
+            if moving[p]:
+                if cell.value < cells[cell.pointer].value:
+                    can_swap[p] = True
+                else:
+                    pointer_only[p] = True
+        else:
+            can_swap[p] = moving[p]
+    return FinishActivity(moving, can_swap, pointer_only, outside)
+
+
+def monotonicity(values: Sequence[int]) -> int:
+    """Число соседних пар arr[i] >= arr[i − 1] (get_monotonicity_value авторов): от 0 до N − 1."""
+    v = np.asarray(values)
+    return int(np.count_nonzero(v[1:] >= v[:-1]))
+
+
+def kendall_tau(values: Sequence[int]) -> float:
+    """1 − 2·inv / (N(N − 1)/2): +1 — строго по возрастанию, −1 — строго по убыванию."""
+    n = len(values)
+    if n < 2:
+        raise ValueError("нужно хотя бы 2 значения")
+    return 1.0 - 2.0 * inversions(list(values)) / (n * (n - 1) / 2)
+
+
+def authors_frames(swaps: int, factor: float = 1.0) -> tuple[int, ...]:
+    """Кадры 101 точки по ``get_average_monotonicy_array`` авторов с множителем ``factor``:
+    индекс снимка int((S − 1)·min(i·factor/100, 1)), кадр = индекс + 1. При factor = 1 —
+    ``grid_frames(S, Grid.AUTHORS)``."""
+    if swaps <= 0:
+        raise ValueError("режим авторов: прогон без обменов не даёт ни одного снимка")
+    return tuple(int((swaps - 1) * min((i * factor) / 100, 1)) + 1 for i in range(101))
+
+
+@njit(cache=True)
+def _tail_range(values, codes, swaps, k_from):
+    """Прокрутка обменов с подсчётом monotonicity и пар «своих» после каждого обмена;
+    возвращает (мин., макс. monotonicity, мин., макс. пар) по кадрам k_from..S."""
+    n = values.shape[0]
+    mono = 0
+    pairs = 0
+    for i in range(1, n):
+        if values[i] >= values[i - 1]:
+            mono += 1
+        if codes[i] == codes[i - 1]:
+            pairs += 1
+    m_lo = m_hi = p_lo = p_hi = -1
+    if k_from == 0:
+        m_lo = m_hi = mono
+        p_lo = p_hi = pairs
+    for k in range(swaps.shape[0]):
+        a, b = swaps[k, 0], swaps[k, 1]
+        # пары (j−1, j) при j = a, a+1, b, b+1 — без повторов (при b = a+1 пара j = b та же)
+        for sign in (-1, 1):
+            if sign == 1:
+                values[a], values[b] = values[b], values[a]
+                codes[a], codes[b] = codes[b], codes[a]
+            for idx in range(4):
+                if idx == 0:
+                    j = a
+                elif idx == 1:
+                    j = a + 1
+                elif idx == 2:
+                    if b == a + 1:
+                        continue
+                    j = b
+                else:
+                    j = b + 1
+                if 1 <= j < n:
+                    if values[j] >= values[j - 1]:
+                        mono += sign
+                    if codes[j] == codes[j - 1]:
+                        pairs += sign
+        if k + 1 >= k_from:
+            if m_lo == -1:
+                m_lo = m_hi = mono
+                p_lo = p_hi = pairs
+            else:
+                m_lo = min(m_lo, mono)
+                m_hi = max(m_hi, mono)
+                p_lo = min(p_lo, pairs)
+                p_hi = max(p_hi, pairs)
+    return m_lo, m_hi, p_lo, p_hi
+
+
+def tail_range(values: Sequence[int], codes: Sequence[int], swap_positions: np.ndarray,
+               k_from: int) -> tuple[int, int, int, int]:
+    """Размах monotonicity и пар «своих» (числом пар) по кадрам k_from..S.
+
+    ``values`` и ``codes`` — по стартовым позициям; позиции обменов — как в ``VariantRun``
+    (a < b)."""
+    swaps = np.asarray(swap_positions, dtype=np.int64).reshape(-1, 2)
+    if not 0 <= k_from <= swaps.shape[0]:
+        raise ValueError(f"кадр {k_from} вне 0..{swaps.shape[0]}")
+    out = _tail_range(np.array(values, dtype=np.int64), np.array(codes, dtype=np.int64), swaps, k_from)
+    return tuple(int(x) for x in out)  # type: ignore[return-value]

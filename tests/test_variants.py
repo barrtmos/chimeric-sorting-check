@@ -16,7 +16,7 @@ import pytest
 
 from src import variants as v
 from src.aggregation import Grid, Ruler, profile, random_level, trajectory
-from src.cells import Action, Cell, Reason, Rule
+from src.cells import LEFT, RIGHT, Action, Cell, Reason, Rule
 from src.engine import Stop, run_seed
 from src.engine_fast import run_seed_fast
 from src.metrics import inversions
@@ -759,3 +759,308 @@ def test_value_changes() -> None:
     last, final = v.value_changes([c.value for c in run.result.start], run.swap_positions)
     assert final.tolist() == [c.value for c in run.result.final]
     assert run.result.swaps - last <= int(run.equal_swaps.sum())
+
+
+# ---------------------------------------------------------------------------
+# Встречные цели (задание 10)
+# ---------------------------------------------------------------------------
+
+DIR_PAIRS = {
+    "S↑+B↓": ({0: 6, 1: 6}, {0: S, 1: B}),
+    "B↑+I↓": ({0: 6, 1: 6}, {0: B, 1: I}),
+    "I↑+S↓": ({0: 6, 1: 6}, {0: I, 1: S}),
+    "B↑+B↓": ({0: 6, 1: 6}, {0: B, 1: B}),
+    "I↑+I↓": ({0: 6, 1: 6}, {0: I, 1: I}),
+    "S↑+S↓": ({0: 6, 1: 6}, {0: S, 1: S}),
+}
+UP_DOWN = {0: False, 1: True}
+
+
+def dqueue(values, rules, pointers=None):
+    return queue(list(values), list(rules), pointers)
+
+
+def test_reverse_bubble_rules_by_hand() -> None:
+    cells = dqueue([3, 5, 1], [B, B, B])
+    r = v.attempt_directional(cells, 1, RIGHT, True)  # 5 < 1? нет — в порядке убывания
+    assert r.action is Action.NONE and r.reason is Reason.IN_ORDER and r.target == 2
+    r = v.attempt_directional(cells, 1, LEFT, True)  # 5 > 3 — обмен влево
+    assert r.action is Action.SWAP and [c.value for c in cells] == [5, 3, 1] and r.partner == 0
+    r = v.attempt_directional(cells, 0, LEFT, True)
+    assert r.action is Action.NONE and r.reason is Reason.EDGE and r.target is None
+    cells = dqueue([1, 5], [B, B])
+    assert v.should_move(cells, 0, True) and not v.should_move(cells, 0, False)
+    r = v.attempt_directional(cells, 0, RIGHT, True)  # 1 < 5 — обмен вправо
+    assert r.action is Action.SWAP and [c.value for c in cells] == [5, 1]
+    assert not v.should_move(cells, 0, True) and not v.should_move(cells, 1, True)
+
+
+def test_reverse_insertion_checks_left_non_increasing_prefix() -> None:
+    cells = dqueue([9, 7, 7, 3, 8], [B, B, B, B, I])
+    assert v.should_move(cells, 4, True) and not v.should_move(cells, 4, False)
+    r = v.attempt_directional(cells, 4, None, True)
+    assert r.action is Action.SWAP and r.target == 3 and [c.value for c in cells] == [9, 7, 7, 8, 3]
+    r = v.attempt_directional(cells, 3, None, True)  # смотрит по-прежнему влево: 8 > 7
+    assert r.action is Action.SWAP and r.target == 2 and [c.value for c in cells] == [9, 7, 8, 7, 3]
+    # Префикс 1, 5 возрастает — у ↓ это беспорядок, ход заблокирован.
+    cells = dqueue([1, 5, 3, 4], [B, B, B, I])
+    r = v.attempt_directional(cells, 3, None, True)
+    assert r.action is Action.NONE and r.reason is Reason.PREFIX_UNSORTED
+    assert not v.should_move(cells, 3, True)
+    # Равный левый сосед — в порядке; на позиции 0 — край.
+    cells = dqueue([5, 4, 4], [B, B, I])
+    assert v.attempt_directional(cells, 2, None, True).reason is Reason.IN_ORDER
+    cells = dqueue([2, 9], [I, B])
+    assert v.attempt_directional(cells, 0, None, True).reason is Reason.EDGE
+    # Базовая вставка ↑ на той же очереди смотрит на неубывающий префикс.
+    cells = dqueue([1, 5, 3, 4], [B, B, B, I])
+    assert v.attempt_directional(cells, 3, None, False).reason is Reason.PREFIX_UNSORTED
+    cells = dqueue([1, 5, 2], [B, B, I])
+    assert v.attempt_directional(cells, 2, None, False).action is Action.SWAP
+
+
+def test_reverse_selection_keeps_unreversed_comparison() -> None:
+    # Выбор ↓ со значением 2 на позиции 1, указатель N − 1 = 3.
+    cells = dqueue([5, 2, 7, 1], [B, S, B, B], [None, 3, None, None])
+    r = v.attempt_directional(cells, 1, None, True)  # 2 >= 1 — указатель на −1
+    assert r.action is Action.POINTER and r.reason is Reason.TARGET_NOT_BIGGER
+    assert (r.pointer_before, r.pointer_after) == (3, 2)
+    r = v.attempt_directional(cells, 1, None, True)  # 2 >= 7? нет — обмен, маленькое уходит вправо
+    assert r.action is Action.SWAP and r.target == 2 and [c.value for c in cells] == [5, 7, 2, 1]
+    assert cells[2].pointer == 2 and not v.should_move(cells, 2, True)
+    assert v.attempt_directional(cells, 2, None, True).reason is Reason.AT_POINTER
+    # Равное значение под указателем: сравнение «>=» не развёрнуто — указатель сдвигается.
+    cells = dqueue([3, 3], [S, B], [1, None])
+    r = v.attempt_directional(cells, 0, None, True)
+    assert r.action is Action.POINTER and cells[0].pointer == 0
+    # Указатель за левым краем — ничего, и клетка не хочет ходить.
+    cells = dqueue([4, 1], [B, S], [None, -1])
+    assert v.attempt_directional(cells, 1, None, True).reason is Reason.POINTER_OUTSIDE
+    assert not v.should_move(cells, 1, True)
+    assert v.start_pointer(10, True) == 9 and v.start_pointer(10, False) == 0
+
+
+def test_selection_reverse_side_swaps_are_counted() -> None:
+    # Выбор ↑ на позиции 0 с указателем 2 (такое бывает только при встречных целях): обмен
+    # с большим справа уносит его вправо — «с обратной стороны».
+    cells = dqueue([1, 0, 5, 9], [S, B, B, B], [2, None, None, None])
+    run = v.run_directional(cells, [False] * 4, rng_hitting(0, 4), max_swaps=1, record_history=True)
+    assert run.history[0].action is Action.SWAP and run.history[0].target == 2
+    assert run.selection_stats[v.UP].tolist() == [1, 1, 0] and run.selection_stats[v.DOWN].sum() == 0
+    assert run.stop_reason == "swap_limit"
+    # Выбор ↓ на позиции 3 с указателем 1: обмен влево — тоже «с обратной стороны».
+    cells = dqueue([7, 9, 8, 2], [B, B, B, S], [None, None, None, 1])
+    run = v.run_directional(cells, [False, False, False, True], rng_hitting(3, 4), max_swaps=1,
+                            record_history=True)
+    assert run.history[0].target == 1 and run.selection_stats[v.DOWN].tolist() == [1, 1, 0]
+
+
+def _mirror_attempts(n: int, seed: int, rule: Rule) -> None:
+    """Попытка ↓ в очереди Q и соответствующая попытка ↑ в зеркальной очереди дают
+    зеркальные состояния: пузырёк и вставка — значения с обратным знаком на тех же местах,
+    выбор — те же значения в зеркальных позициях (указатель N − 1 − p)."""
+    rng = SplitMix64(seed)
+    values = list(range(n))
+    rng.shuffle(values)
+    down = [Cell(i, values[i], rule, 0, n - 1 if rule is S else None) for i in range(n)]
+    if rule is S:
+        up = [Cell(c.cell_id, c.value, S, 0, 0) for c in reversed(down)]
+    else:
+        up = [Cell(c.cell_id, -c.value, rule, 0, None) for c in down]
+    for _ in range(400):
+        p = rng.rand_below(n)
+        side = (RIGHT if rng.rand_bit() else LEFT) if rule is B else None
+        a = v.attempt_directional(down, p, side, True)
+        q = n - 1 - p if rule is S else p
+        b = v.attempt_directional(up, q, side, False)
+        assert a.action is b.action and a.reason is b.reason
+        if rule is S:
+            assert [c.value for c in down] == [c.value for c in reversed(up)]
+            assert [n - 1 - c.pointer for c in down] == [c.pointer for c in reversed(up)]
+        else:
+            assert [c.value for c in down] == [-c.value for c in up]
+
+
+@pytest.mark.parametrize("rule", [B, I, S])
+def test_pure_descending_rules_mirror_ascending(rule: Rule) -> None:
+    for seed in range(3):
+        _mirror_attempts(9, seed, rule)
+
+
+@pytest.mark.parametrize("rules", [{0: B, 1: B}, {0: I, 1: I}, {0: S, 1: S}, {0: B, 1: S}, {0: B, 1: I}])
+@pytest.mark.parametrize("limit", [1, v.UNLIMITED_BURST])
+def test_pure_descending_queue_sorts_down_and_freezes(rules, limit: int) -> None:
+    n = 16
+    for seed in range(5):
+        for fast in (False, True):
+            run = v.run_seed_directional(seed, list(range(n)), {0: 8, 1: 8}, rules,
+                                         reverse={0: True, 1: True}, burst_limit=limit,
+                                         max_swaps=10**4, fast=fast)
+            final = [c.value for c in run.result.final]
+            assert final == sorted(final, reverse=True) and run.stop_reason == "frozen"
+            start = [c.value for c in run.result.start]
+            if S not in rules.values():
+                assert run.result.swaps == n * (n - 1) // 2 - inversions(start)
+            assert v.no_cells_should_move(run.result.final, run.directions_final)
+
+
+@pytest.mark.parametrize("name", list(COMPOSITIONS))
+def test_all_ascending_is_base_engine_and_bursts_bitwise(name: str) -> None:
+    counts, rules = COMPOSITIONS[name]
+    n = sum(counts.values())
+    up = {label: False for label in counts}
+    for seed in range(6):
+        values = values_for(n, seed)
+        base = run_seed(seed, values, counts, rules, record_snapshots=True)
+        for fast in (False, True):
+            got = v.run_seed_directional(seed, values, counts, rules, reverse=up, stop_when_sorted=True,
+                                         fast=fast, record_snapshots=True)
+            assert got.result == base and got.stop_reason == "sorted"
+            for limit in (1, 5, v.UNLIMITED_BURST):
+                ref = v.run_seed_bursts(seed, values, counts, rules, limit, fast=False, record_history=True)
+                mine = v.run_seed_directional(seed, values, counts, rules, reverse=up, burst_limit=limit,
+                                              stop_when_sorted=True, fast=fast, record_snapshots=True,
+                                              record_history=True)
+                assert mine.result == ref.result and mine.history == ref.history
+                assert np.array_equal(mine.stats, ref.stats) and np.array_equal(mine.swap_hist, ref.swap_hist)
+            # Без остановки по сортировке: те же обмены, потом «выборы» доводят указатели до
+            # своих позиций, и очередь замерзает.
+            free = v.run_seed_directional(seed, values, counts, rules, reverse=up, fast=fast)
+            assert free.stop_reason == "frozen" and free.result.swaps == base.swaps
+            assert [c.cell_id for c in free.result.final] == [c.cell_id for c in base.final]
+
+
+@pytest.mark.parametrize("name", list(DIR_PAIRS))
+@pytest.mark.parametrize("limit", [1, v.UNLIMITED_BURST])
+def test_opposing_goals_python_and_numba_match(name: str, limit: int) -> None:
+    counts, rules = DIR_PAIRS[name]
+    for seed in range(4):
+        for how in ({"reverse": UP_DOWN}, {"direction_seed": 100 + seed}):
+            for max_swaps in (0, 7, 300):
+                kw = dict(burst_limit=limit, max_swaps=max_swaps, record_snapshots=True, record_history=True,
+                          max_attempts=30_000, **how)
+                py = v.run_seed_directional(seed, list(range(12)), counts, rules, fast=False, **kw)
+                nb = v.run_seed_directional(seed, list(range(12)), counts, rules, history_capacity=10**5, **kw)
+                assert py.result == nb.result and py.history == nb.history
+                assert py.stop_reason == nb.stop_reason
+                assert np.array_equal(py.swap_positions, nb.swap_positions)
+                assert np.array_equal(py.stats, nb.stats) and np.array_equal(py.swap_hist, nb.swap_hist)
+                assert np.array_equal(py.selection_stats, nb.selection_stats)
+                assert py.directions_start == nb.directions_start
+                assert py.directions_final == nb.directions_final
+                assert py.result.swaps <= max_swaps
+                if py.stop_reason == "swap_limit":
+                    assert py.result.swaps == max_swaps
+                frozen = v.no_cells_should_move(py.result.final, py.directions_final)
+                assert frozen == (py.stop_reason == "frozen")
+                sel = py.selection_stats
+                assert sel[:, v.SEL_SWAPS].sum() <= py.result.swaps
+                assert (sel[:, v.SEL_REVERSE_SIDE] <= sel[:, v.SEL_SWAPS]).all()
+
+
+def test_directions_move_with_cells_and_random_split_is_exact() -> None:
+    run = v.run_seed_directional(3, list(range(20)), {0: 10, 1: 10}, {0: B, 1: S}, direction_seed=7,
+                                 max_swaps=500)
+    dir_of = {c.cell_id: d for c, d in zip(run.result.start, run.directions_start)}
+    assert [dir_of[c.cell_id] for c in run.result.final] == list(run.directions_final)
+    assert sum(run.directions_start) == 10
+    assert list(run.directions_start) == v.random_directions(20, SplitMix64(7))
+    for c, d in zip(run.result.start, run.directions_start):
+        if c.rule is S:
+            assert c.pointer == (19 if d else 0)
+    # Поток прогона не трогается: старт по значениям и меткам тот же, что по метке.
+    by_label = v.run_seed_directional(3, list(range(20)), {0: 10, 1: 10}, {0: B, 1: S}, reverse=UP_DOWN,
+                                      max_swaps=0)
+    assert [(c.value, c.label) for c in by_label.result.start] == [(c.value, c.label) for c in run.result.start]
+
+
+def test_frozen_queue_really_cannot_move() -> None:
+    for name, (counts, rules) in DIR_PAIRS.items():
+        for seed in range(6):
+            run = v.run_seed_directional(seed, list(range(12)), counts, rules, reverse=UP_DOWN,
+                                         max_swaps=2_000, fast=False)
+            cells, dirs = run.result.final, run.directions_final
+            moving = set(v.moving_cells(cells, dirs))
+            for p in range(len(cells)):
+                sides = (LEFT, RIGHT) if cells[p].rule is B else (None,)
+                changed = False
+                for side in sides:
+                    probe = [Cell(c.cell_id, c.value, c.rule, c.label, c.pointer) for c in cells]
+                    r = v.attempt_directional(probe, p, side, dirs[p])
+                    changed |= r.action is not Action.NONE
+                    if r.action is Action.NONE:
+                        assert [(c.cell_id, c.pointer) for c in probe] == [(c.cell_id, c.pointer) for c in cells]
+                assert changed == (p in moving), (name, seed, p)
+            if run.stop_reason == "frozen":
+                assert not moving
+
+
+def test_finish_activity_by_hand() -> None:
+    # ↑: пузырёк 3 (сосед 1 справа не в порядке), вставка 1 (префикс 0 3 — по неубыванию, 1 < 3),
+    # выбор ↓ 5 с указателем 4 (под ним 6 > 5 — обмен), пузырёк 6 в порядке, выбор ↑ 7
+    # с указателем 9 (за краем).
+    cells = dqueue([0, 3, 1, 5, 6, 7], [B, B, I, S, B, S], [None, None, None, 4, None, 9])
+    dirs = [False, False, False, True, False, False]
+    act = v.finish_activity(cells, dirs)
+    assert act.moving.tolist() == [False, True, True, True, False, False]
+    assert act.can_swap.tolist() == [False, True, True, True, False, False]
+    assert act.pointer_only.tolist() == [False] * 6
+    assert act.pointer_outside.tolist() == [False, False, False, False, False, True]
+    # Выбор ↓ с меньшим значением под указателем может лишь сдвинуть указатель.
+    cells = dqueue([5, 1], [S, B], [1, None])
+    act = v.finish_activity(cells, [True, True])
+    assert act.moving.tolist() == [True, False] and act.pointer_only.tolist() == [True, False]
+
+
+def test_order_measures_and_authors_factor() -> None:
+    assert v.monotonicity([0, 1, 2, 3]) == 3 and v.monotonicity([3, 2, 1, 0]) == 0
+    assert v.monotonicity([1, 1, 0, 2]) == 2
+    assert v.kendall_tau([0, 1, 2, 3]) == 1.0 and v.kendall_tau([3, 2, 1, 0]) == -1.0
+    assert v.kendall_tau([1, 0, 2, 3]) == pytest.approx(1 - 2 / 6)
+    from src.aggregation import grid_frames
+    for s in (1, 2, 101, 1234):
+        assert v.authors_frames(s) == grid_frames(s, Grid.AUTHORS)
+        f = v.authors_frames(s, 1.25)
+        assert f[80:] == (s,) * 21 and f[:80] == tuple(int((s - 1) * min(i * 1.25 / 100, 1)) + 1 for i in range(80))
+    with pytest.raises(ValueError):
+        v.authors_frames(0)
+
+
+def test_tail_range_matches_brute_force() -> None:
+    for seed in range(5):
+        run = v.run_seed_directional(seed, list(range(14)), {0: 7, 1: 7}, {0: S, 1: B}, reverse=UP_DOWN,
+                                     max_swaps=300, record_snapshots=True)
+        start_vals = [c.value for c in run.result.start]
+        codes = [c.label for c in run.result.start]
+        by_id = {c.cell_id: (c.value, c.label) for c in run.result.start}
+        frames = [tuple(c.cell_id for c in run.result.start)] + list(run.result.snapshots)
+        mono = [v.monotonicity([by_id[i][0] for i in f]) for f in frames]
+        pairs = [sum(by_id[a][1] == by_id[b][1] for a, b in zip(f, f[1:])) for f in frames]
+        for k_from in (0, 1, len(frames) // 2, len(frames) - 1):
+            got = v.tail_range(start_vals, codes, run.swap_positions, k_from)
+            assert got == (min(mono[k_from:]), max(mono[k_from:]), min(pairs[k_from:]), max(pairs[k_from:]))
+
+
+def test_directional_input_checks_and_kernel() -> None:
+    counts, rules = DIR_PAIRS["S↑+B↓"]
+    with pytest.raises(ValueError):
+        v.run_seed_directional(0, list(range(12)), counts, rules, reverse=UP_DOWN)  # нет max_swaps
+    with pytest.raises(ValueError):
+        v.run_seed_directional(0, list(range(12)), counts, rules, max_swaps=5)  # нет направлений
+    with pytest.raises(ValueError):
+        v.run_seed_directional(0, list(range(12)), counts, rules, reverse=UP_DOWN, direction_seed=1, max_swaps=5)
+    with pytest.raises(ValueError):
+        v.run_seed_directional(0, list(range(12)), counts, rules, reverse={0: True}, max_swaps=5)
+    with pytest.raises(ValueError):
+        v.run_directional(dqueue([1, 0], [B, B]), [True], SplitMix64(0), max_swaps=1)
+    with pytest.raises(ValueError):
+        v.random_directions(4, SplitMix64(0), down=5)
+    assert sum(v.random_directions(9, SplitMix64(1))) == 4
+    # Указатель вне очереди допустим (при встречных целях он уходит за край).
+    v.check_directional(dqueue([1, 0], [S, B], [-1, None]), [True, False])
+    v.run_seed_directional(0, list(range(12)), counts, rules, reverse=UP_DOWN, max_swaps=50)
+    kernel = v._run_directional
+    assert isinstance(kernel, numba.core.registry.CPUDispatcher) and kernel.signatures
+    assert kernel.py_func.__code__.co_varnames[6] == "state"
+    for signature in kernel.signatures:
+        assert signature[6] == numba.types.uint64
