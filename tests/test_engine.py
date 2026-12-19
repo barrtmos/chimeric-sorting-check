@@ -15,7 +15,7 @@ from dataclasses import replace
 
 import pytest
 
-from src.cells import LEFT, RIGHT, Action, Cell, Reason, Rule
+from src.cells import LEFT, RIGHT, Action, Cell, Reason, Rule, attempt
 from src.engine import (
     DEFAULT_MAX_ATTEMPTS,
     RunResult,
@@ -34,13 +34,18 @@ RULE_BY_LETTER = {"Б": B, "В": I, "С": S}
 DEFAULT_LABEL = {B: 0, I: 1, S: 2}
 
 
-def make(spec: str, labels: list[int] | None = None) -> list[Cell]:
+def make(
+    spec: str,
+    labels: list[int] | None = None,
+    pointers: dict[int, int] | None = None,
+) -> list[Cell]:
     """Очередь из строки вида '3Б 2В 1С'; номер клетки = стартовая позиция."""
     cells = []
     for i, token in enumerate(spec.split()):
         rule = RULE_BY_LETTER[token[-1]]
         label = DEFAULT_LABEL[rule] if labels is None else labels[i]
-        cells.append(Cell(i, int(token[:-1]), rule, label))
+        pointer = None if pointers is None else pointers.get(i)
+        cells.append(Cell(i, int(token[:-1]), rule, label, pointer))
     return cells
 
 
@@ -365,6 +370,33 @@ def test_queue_input_is_checked() -> None:
             run_queue(make("2Б 1Б"), seed)  # type: ignore[arg-type]
     with pytest.raises(ValueError):
         run_queue(make("2Б 1Б"), 1, max_attempts=-1)
+
+
+def test_queue_input_requires_selection_invariant() -> None:
+    # Указатель правее клетки.
+    with pytest.raises(ValueError):
+        run_queue(make("1С 5Б", pointers={0: 1}), 1)
+    # Левее указателя стоит большее значение.
+    with pytest.raises(ValueError):
+        run_queue(make("5Б 1С", pointers={1: 1}), 1)
+    with pytest.raises(ValueError):
+        run_queue(make("1Б 4Б 3Б 2С", pointers={3: 2}), 1)
+    # Корректный ненулевой указатель принимается: левее него 1 ≤ 2, и он не правее клетки.
+    result = run_queue(make("1Б 3Б 2С", pointers={2: 1}), 1)
+    assert result.stop is Stop.SORTED
+    assert result.start[2].pointer == 1
+    # Указатель ровно на своей позиции тоже корректен.
+    assert run_queue(make("1Б 2С", pointers={1: 1}), 1).stop is Stop.SORTED
+
+
+def test_artificial_states_stay_available_through_attempt() -> None:
+    # То же состояние, что run_queue отклоняет, напрямую разбирается правилом клетки.
+    cells = make("1С 5Б", pointers={0: 1})
+    with pytest.raises(ValueError):
+        run_queue(cells, 1)
+    r = attempt(cells, 0)
+    assert (r.action, r.reason, r.target) == (Action.SWAP, Reason.TARGET_BIGGER, 1)
+    assert [c.value for c in cells] == [5, 1]
 
 
 def test_seed_input_is_checked() -> None:

@@ -99,7 +99,13 @@ def _check_int(name: str, x: object) -> None:
 
 
 def check_queue(cells: Sequence[Cell]) -> None:
-    """Проверка явной очереди: непустая, номера различны, поля корректны."""
+    """Проверка явной очереди: непустая, номера различны, поля корректны.
+
+    Для «выбора» проверяется инвариант корректного состояния: ``0 <= pointer <= позиция``,
+    и все значения левее указателя не больше значения клетки. Обычный прогон из такого
+    состояния его не нарушит (доказано в задании 02). Искусственные состояния для
+    исследования механики разбираются напрямую через ``cells.attempt()``.
+    """
     if len(cells) == 0:
         raise ValueError("очередь пуста")
     seen: set[int] = set()
@@ -121,6 +127,20 @@ def check_queue(cells: Sequence[Cell]) -> None:
                 raise ValueError(f"указатель клетки {cell.cell_id} отрицательный")
         elif cell.pointer is not None:
             raise ValueError(f"у клетки {cell.cell_id} не «выбора» есть указатель")
+    for position, cell in enumerate(cells):
+        if cell.rule is not Rule.SELECTION:
+            continue
+        assert cell.pointer is not None
+        if cell.pointer > position:
+            raise ValueError(
+                f"указатель клетки {cell.cell_id} ({cell.pointer}) правее её позиции {position}"
+            )
+        for j in range(cell.pointer):
+            if cells[j].value > cell.value:
+                raise ValueError(
+                    f"левее указателя клетки {cell.cell_id} стоит большее значение "
+                    f"{cells[j].value} > {cell.value} (позиция {j})"
+                )
 
 
 def layout(
