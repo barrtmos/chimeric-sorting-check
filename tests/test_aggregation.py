@@ -386,11 +386,15 @@ def test_authors_grid_without_swaps_is_an_error() -> None:
         grid_frames(0, Grid.AUTHORS)
     with pytest.raises(ValueError):
         frame_range(0, Grid.AUTHORS)
-    for bad in (-1, 1.0, True):
-        with pytest.raises(ValueError):
-            grid_frames(bad, Grid.MAIN)  # type: ignore[arg-type]
-    with pytest.raises(ValueError):
-        grid_frames(5, "main")  # type: ignore[arg-type]
+    # frame_range проверяет входы так же строго, как grid_frames.
+    for f in (grid_frames, frame_range):
+        for bad in (-1, 1.0, True, None):
+            for grid in Grid:
+                with pytest.raises(ValueError):
+                    f(bad, grid)  # type: ignore[arg-type]
+        for bad_grid in ("main", None, 0):
+            with pytest.raises(ValueError):
+                f(5, bad_grid)  # type: ignore[arg-type]
 
 
 # ---------------------------------------------------------------------------
@@ -498,6 +502,7 @@ def test_episodes_hand_example_with_flags_and_summary() -> None:
     assert np.isnan(summary.same.inner_mean_frames)
     assert (summary.other.from_start, summary.other.to_finish, summary.other.inner) == (1, 2, 1)
     assert summary.other.inner_mean_frames == 2  # {1,3} в кадрах 1..2
+    assert (summary.same.inner_total_frames, summary.other.inner_total_frames) == (0, 2)
     assert set(summary.by_label_pair) == {("К", "К"), ("К", "С"), ("С", "С")}
     assert summary.by_label_pair[("К", "С")].total_frames == 7
     assert summary.by_label_pair[("С", "С")].episodes == 2

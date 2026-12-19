@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+import dataclasses
+import math
 from collections import Counter
 
 import numpy as np
@@ -30,6 +32,10 @@ from src.rng import SplitMix64
 from src.stats import (
     DEFAULT_BOOTSTRAP_REPEATS,
     INDICATORS,
+    NEIGHBOUR_INDICATORS,
+    _corridor,
+    neighbour_counts,
+    neighbour_indicators,
     Series,
     bootstrap_indices,
     mean_curve,
@@ -266,53 +272,152 @@ def test_bootstrap_rejects_bad_input() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_recolor_series_fast_matches_naive_reference() -> None:
-    trajs = engine_series({0: 5, 1: 5}, {0: B, 1: S}, range(6))
-    for grid in Grid:
-        for ruler in RULERS:
-            fast = recolor_series(trajs, seed=21, repeats=8, ruler=ruler, grid=grid)
-            naive = recolor_series(trajs, seed=21, repeats=8, ruler=ruler, grid=grid, fast=False)
-            assert fast == naive
+def same(a, b) -> bool:
+    """Точное равенство вложенных итогов, где NaN равен NaN."""
+    if dataclasses.is_dataclass(a):
+        return type(a) is type(b) and all(
+            same(getattr(a, f.name), getattr(b, f.name)) for f in dataclasses.fields(a)
+        )
+    if isinstance(a, dict):
+        return a.keys() == b.keys() and all(same(a[k], b[k]) for k in a)
+    if isinstance(a, (tuple, list)):
+        return len(a) == len(b) and all(same(x, y) for x, y in zip(a, b))
+    if isinstance(a, float) and math.isnan(a):
+        return isinstance(b, float) and math.isnan(b)
+    return a == b
+
+
+def mixed_series():
+    """Две, три метки, необычные номера клеток и прогон без обменов в одной серии."""
+    trajs = engine_series({0: 5, 1: 5}, {0: B, 1: S}, range(3))
+    trajs += engine_series({0: 3, 1: 3, 2: 4}, {0: B, 1: I, 2: S}, range(3))
+    still = [Cell(90 + i, i, B, i % 2) for i in range(10)]
+    odd = [Cell(7 * i + 3, (5 * i) % 10, (B, I, S)[i % 3], i % 3) for i in range(10)]
+    trajs += [trajectory(run_queue(still, seed=0)), trajectory(run_queue(odd, seed=2))]
+    return trajs
+
+
+@pytest.mark.parametrize("grid", list(Grid))
+def test_recolor_series_fast_matches_naive_reference(grid: Grid) -> None:
+    trajs = mixed_series()
+    if grid is Grid.AUTHORS:
+        trajs = [t for t in trajs if t.swaps > 0]
+    naive = recolor_series(trajs, seed=21, repeats=7, grid=grid, fast=False)
+    for chunk in (1, 3, 64):
+        fast = recolor_series(trajs, seed=21, repeats=7, grid=grid, chunk=chunk)
+        assert same(fast, naive), chunk
+    assert set(naive.rulers) == set(RULERS)
+    assert set(naive.neighbours) == set(NEIGHBOUR_INDICATORS)
 
 
 def test_recolor_series_summary() -> None:
     trajs = engine_series({0: 3, 1: 3, 2: 3}, {0: B, 1: I, 2: S}, range(8))
     got = recolor_series(trajs, seed=4, repeats=40)
-    assert got == recolor_series(trajs, seed=4, repeats=40)
-    assert got.real == peaks(series([profile(t) for t in trajs]))
-    assert len(got.recolored) == 40
-    # Перекрашенная серия k — та же, что ручной расход одного генератора по порядку.
+    assert same(got, recolor_series(trajs, seed=4, repeats=40))
+    episodes = [neighbour_episodes(t) for t in trajs]
+    assert same(got, recolor_series(trajs, seed=4, repeats=40, episodes=episodes))
+    # Перекрашенная серия k — ручной расход одного генератора по порядку.
     rng = SplitMix64(4)
     for k in range(3):
-        manual = [profile(t.with_labels(recolor_labels(t.labels, rng))) for t in trajs]
-        assert got.recolored[k] == peaks(series(manual))
-    for name in INDICATORS:
-        c = got.indicators[name]
-        values = np.array([getattr(p, name) for p in got.recolored])
-        assert c.real == getattr(got.real, name)
-        assert c.mean == pytest.approx(values.mean())
-        assert c.low <= c.mean <= c.high
-        assert c.share_not_below == np.mean(values >= c.real)
-    for p in got.recolored:
-        assert p.peak <= p.mean_grid_max + 1e-12 <= p.mean_frame_max + 2e-12
-    assert len(got.curve.estimate) == GRID_POINTS
-    assert got.real_curve == tuple(mean_curve(series([profile(t) for t in trajs])))
+        recolored = [t.with_labels(recolor_labels(t.labels, rng)) for t in trajs]
+        profs = [profile(t) for t in recolored]
+        for r in RULERS:
+            assert got.rulers[r].recolored[k] == peaks(series(profs, r))
+        manual = [summarize_neighbours(t, e) for t, e in zip(recolored, episodes)]
+        value = np.mean([s.same.mean_frames for s in manual])
+        assert got.recolored_neighbours["same_mean_frames"][k] == pytest.approx(value)
+    for r in RULERS:
+        summary = got.rulers[r]
+        assert summary.real == peaks(series([profile(t) for t in trajs], r))
+        assert len(summary.recolored) == 40 and len(summary.curve.estimate) == GRID_POINTS
+        assert summary.real_curve == tuple(mean_curve(series([profile(t) for t in trajs], r)))
+        for name in INDICATORS:
+            c = summary.indicators[name]
+            values = np.array([getattr(p, name) for p in summary.recolored])
+            k = int(np.sum(values >= c.real))
+            assert c.real == getattr(summary.real, name)
+            assert c.mean == pytest.approx(values.mean()) and c.low <= c.mean <= c.high
+            assert c.share_not_below == k / 40 and c.p_value == (k + 1) / 41 and c.valid == 40
+        for p in summary.recolored:
+            assert p.peak <= p.mean_grid_max + 1e-12 <= p.mean_frame_max + 2e-12
+    real = [summarize_neighbours(t, e) for t, e in zip(trajs, episodes)]
+    expected = {
+        "same_mean_frames": [s.same.mean_frames for s in real],
+        "same_mean_share": [s.same.mean_share for s in real],
+        "same_minus_other_frames": [s.same.mean_frames - s.other.mean_frames for s in real],
+        "same_minus_other_share": [s.same.mean_share - s.other.mean_share for s in real],
+        "same_episode_share": [s.same.episodes / (s.same.episodes + s.other.episodes) for s in real],
+        "same_to_finish_share": [s.same.to_finish / s.same.episodes for s in real],
+        "same_minus_other_to_finish_share": [
+            s.same.to_finish / s.same.episodes - s.other.to_finish / s.other.episodes for s in real
+        ],
+    }
+    for name, values in expected.items():
+        assert got.real_neighbours[name] == pytest.approx(np.mean(values)), name
+        c = got.neighbours[name]
+        assert c.real == got.real_neighbours[name] and c.valid == 40
+
+
+def test_neighbour_indicators_match_duration_groups() -> None:
+    for traj in mixed_series():
+        summary = summarize_neighbours(traj, neighbour_episodes(traj))
+        got = neighbour_indicators(neighbour_counts(summary)[None], np.array([traj.swaps]))
+        for name, value in [
+            ("same_mean_frames", summary.same.mean_frames),
+            ("same_mean_share", summary.same.mean_share),
+            ("same_inner_mean_frames", summary.same.inner_mean_frames),
+            ("same_minus_other_inner_frames",
+             summary.same.inner_mean_frames - summary.other.inner_mean_frames),
+        ]:
+            assert same(float(got[name][0]), value), name
+
+
+def test_corridor_p_value_and_nan_handling() -> None:
+    # Ни одна перекрашенная серия не дотянула до реальной: доля 0, но p = 1 / (R + 1).
+    c = _corridor(0.9, [0.1, 0.2, 0.3, 0.4], 0.95)
+    assert (c.share_not_below, c.p_value, c.valid) == (0.0, 1 / 5, 4)
+    c = _corridor(0.25, [0.1, 0.2, 0.3, 0.4], 0.95)
+    assert (c.share_not_below, c.p_value) == (0.5, 3 / 5)
+    # Пропуски (NaN) не считаются: среднее, коридор, доля и p — по определённым сериям.
+    c = _corridor(0.25, [0.1, math.nan, 0.3, math.nan], 0.95)
+    assert (c.valid, c.mean, c.share_not_below, c.p_value) == (2, pytest.approx(0.2), 0.5, 2 / 3)
+    c = _corridor(math.nan, [0.1, 0.3], 0.95)
+    assert math.isnan(c.share_not_below) and math.isnan(c.p_value) and c.valid == 2
+    c = _corridor(0.5, [math.nan, math.nan], 0.95)
+    assert c.valid == 0 and all(math.isnan(x) for x in (c.mean, c.low, c.high, c.p_value))
+
+
+def test_recolor_series_nan_when_no_inner_episodes() -> None:
+    # Прогоны без обменов: внутренних эпизодов нет ни в реальной, ни в перекрашенных сериях.
+    still = [trajectory(run_queue([Cell(i, i, B, i % 2) for i in range(6)], seed=s)) for s in range(3)]
+    for fast in (True, False):
+        got = recolor_series(still, seed=3, repeats=6, fast=fast)
+        c = got.neighbours["same_inner_mean_frames"]
+        assert math.isnan(c.real) and c.valid == 0
+        assert all(math.isnan(x) for x in (c.mean, c.low, c.high, c.share_not_below, c.p_value))
+        assert got.neighbours["same_episode_share"].valid == 6
 
 
 def test_recolor_series_with_one_label_changes_nothing() -> None:
     trajs = engine_series({0: 6}, {0: B}, range(4))
     got = recolor_series(trajs, seed=1, repeats=5)
-    for name in INDICATORS:
-        c = got.indicators[name]
-        assert c.real == c.mean == c.low == c.high == 1.0
-        assert c.share_not_below == 1.0
+    for r in RULERS:
+        c = got.rulers[r].indicators["peak"]
+        assert c.real == c.mean == c.low == c.high
+        assert c.share_not_below == 1.0 and c.p_value == 1.0
+    assert got.rulers[Ruler.PAIRS].indicators["peak"].real == 1.0
+    assert got.neighbours["same_episode_share"].real == 1.0
+    # Чужих эпизодов нет: разности «свои − чужие» не определены.
+    assert got.neighbours["same_minus_other_frames"].valid == 0
 
 
 def test_recolor_series_rejects_bad_input() -> None:
     trajs = engine_series({0: 4, 1: 4}, {0: B, 1: S}, range(2))
     with pytest.raises(ValueError):
         recolor_series([], seed=1, repeats=3)
-    for kwargs in [dict(seed=-1, repeats=3), dict(seed=1, repeats=0), dict(seed=1, repeats=3, level=2)]:
+    for kwargs in [dict(seed=-1, repeats=3), dict(seed=1, repeats=0),
+                   dict(seed=1, repeats=3, level=2), dict(seed=1, repeats=3, chunk=0),
+                   dict(seed=1, repeats=3, episodes=[[]])]:
         with pytest.raises(ValueError):
             recolor_series(trajs, **kwargs)  # type: ignore[arg-type]
 
@@ -354,7 +459,7 @@ def test_small_numba_run_through_the_whole_pipeline() -> None:
     assert boot.diff.peak.estimate == pytest.approx(peaks(s_exp).peak - peaks(s_ctrl).peak)
     assert boot.diff.peak.low <= boot.diff.peak.high
     summary = recolor_series(exp, seed=0, repeats=10)
-    assert summary == recolor_series(exp, seed=0, repeats=10, fast=False)
+    assert same(summary, recolor_series(exp, seed=0, repeats=10, fast=False))
     # Средний старт серии около случайного уровня (на 6 прогонах — грубо).
     start = float(np.mean([profile(t).curves[Ruler.PAIRS][0] for t in exp]))
     assert abs(start - float(random_level(counts, Ruler.PAIRS))) < 0.3

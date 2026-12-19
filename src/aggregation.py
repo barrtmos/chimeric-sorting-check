@@ -22,8 +22,9 @@
    - ``profile`` — кривая по сетке, личные максимумы по сетке и по всем кадрам;
    - ``neighbour_episodes`` — эпизоды соседства пар детей и их сводка.
 
-Быстрые пути на NumPy (``frame_counts`` с ``fast=True``) сверяются в тестах с наивным
-эталоном на Python, который пересчитывает каждый кадр целиком.
+Быстрый путь (``frame_counts`` с ``fast=True``) — инкрементальное ядро Numba из
+src/aggregation_fast.py; в тестах он сверяется с наивным эталоном на Python, который
+пересчитывает каждый кадр целиком.
 """
 
 from __future__ import annotations
@@ -36,6 +37,7 @@ from fractions import Fraction
 
 import numpy as np
 
+from src.aggregation_fast import frame_counts_fast
 from src.engine import RunResult
 
 GRID_POINTS = 101  # 0%, 1%, ..., 100% пути
@@ -181,20 +183,30 @@ def runs(labels: Sequence[Hashable]) -> list[tuple[Hashable, int]]:
     return result
 
 
-def length_distribution(labels: Sequence[Hashable]) -> tuple[int, ...]:
-    """Распределение длин серий: элемент L − 1 — сколько серий длины L (L = 1..N)."""
-    dist = [0] * len(labels)
-    for _, length in runs(labels):
+def _distribution(found: list[tuple[Hashable, int]], n: int) -> tuple[int, ...]:
+    dist = [0] * n
+    for _, length in found:
         dist[length - 1] += 1
     return tuple(dist)
 
 
+def _distribution_by_label(
+    found: list[tuple[Hashable, int]], n: int
+) -> dict[Hashable, tuple[int, ...]]:
+    dists: dict[Hashable, list[int]] = {}
+    for label, length in found:
+        dists.setdefault(label, [0] * n)[length - 1] += 1
+    return {label: tuple(d) for label, d in dists.items()}
+
+
+def length_distribution(labels: Sequence[Hashable]) -> tuple[int, ...]:
+    """Распределение длин серий: элемент L − 1 — сколько серий длины L (L = 1..N)."""
+    return _distribution(runs(labels), len(labels))
+
+
 def length_distribution_by_label(labels: Sequence[Hashable]) -> dict[Hashable, tuple[int, ...]]:
     """То же отдельно по каждой метке снимка (ключи — метки в порядке первого появления)."""
-    dists: dict[Hashable, list[int]] = {}
-    for label, length in runs(labels):
-        dists.setdefault(label, [0] * len(labels))[length - 1] += 1
-    return {label: tuple(d) for label, d in dists.items()}
+    return _distribution_by_label(runs(labels), len(labels))
 
 
 def share_in_runs_at_least(labels: Sequence[Hashable], k: int) -> float:
@@ -234,8 +246,8 @@ def run_stats(labels: Sequence[Hashable]) -> RunStats:
         singletons=singletons,
         singleton_share=singletons / n,
         with_own_neighbour_share=(n - singletons) / n,
-        distribution=length_distribution(labels),
-        by_label=length_distribution_by_label(labels),
+        distribution=_distribution(found, n),
+        by_label=_distribution_by_label(found, n),
     )
 
 
@@ -272,6 +284,10 @@ class Trajectory:
         if len(labels) != self.n:
             raise ValueError(f"нужно {self.n} меток, получено {len(labels)}")
         return Trajectory(self.cell_ids, tuple(labels), self.frames, self.swap_positions)
+
+    def swap_array(self) -> np.ndarray:
+        """Позиции обменов массивом S × 2 (int64)."""
+        return np.array(self.swap_positions, dtype=np.int64).reshape(-1, 2)
 
     def frame_labels(self, k: int) -> tuple[Hashable, ...]:
         """Снимок меток кадра ``k``."""
@@ -332,6 +348,13 @@ def trajectory(result: RunResult) -> Trajectory:
 # ---------------------------------------------------------------------------
 
 
+def _check_swaps_and_grid(swaps: object, grid: object) -> None:
+    if isinstance(swaps, bool) or not isinstance(swaps, int) or swaps < 0:
+        raise ValueError(f"число обменов должно быть целым >= 0, получено {swaps!r}")
+    if not isinstance(grid, Grid):
+        raise ValueError(f"неизвестный режим сетки {grid!r}")
+
+
 def grid_frames(swaps: int, grid: Grid) -> tuple[int, ...]:
     """Номера кадров (0 — старт, k — после k-го обмена) для точек 0%, 1%, ..., 100%.
 
@@ -343,8 +366,7 @@ def grid_frames(swaps: int, grid: Grid) -> tuple[int, ...]:
       при S − 1 = 100 на 29%, 57% и 58%); так и оставлено. Индекс i снимка — кадр i + 1.
       При 0 обменов у авторов снимков нет и кривая не определена: ``ValueError``.
     """
-    if isinstance(swaps, bool) or not isinstance(swaps, int) or swaps < 0:
-        raise ValueError(f"число обменов должно быть целым >= 0, получено {swaps!r}")
+    _check_swaps_and_grid(swaps, grid)
     if grid is Grid.MAIN:
         return tuple(swaps * i // 100 for i in range(GRID_POINTS))
     if grid is Grid.AUTHORS:
@@ -356,6 +378,7 @@ def grid_frames(swaps: int, grid: Grid) -> tuple[int, ...]:
 
 def frame_range(swaps: int, grid: Grid) -> range:
     """Все кадры, среди которых ищется личный максимум: со стартом (MAIN) или без (AUTHORS)."""
+    _check_swaps_and_grid(swaps, grid)
     if grid is Grid.AUTHORS:
         if swaps == 0:
             raise ValueError("режим авторов: прогон без обменов не даёт ни одного снимка")
@@ -368,7 +391,8 @@ def frame_range(swaps: int, grid: Grid) -> range:
 # ---------------------------------------------------------------------------
 
 
-def _label_codes(labels: Sequence[Hashable]) -> np.ndarray:
+def label_codes(labels: Sequence[Hashable]) -> np.ndarray:
+    """Метки, заменённые на числа 0, 1, 2, ... в порядке первого появления (int64)."""
     codes: dict[Hashable, int] = {}
     return np.array([codes.setdefault(label, len(codes)) for label in labels], dtype=np.int64)
 
@@ -376,18 +400,14 @@ def _label_codes(labels: Sequence[Hashable]) -> np.ndarray:
 def frame_counts(traj: Trajectory, *, fast: bool = True) -> tuple[np.ndarray, np.ndarray]:
     """Для каждого кадра 0..S: (совпадающие соседние пары, клетки со всеми своими соседями).
 
-    ``fast=True`` — векторно на NumPy по всему массиву кадров; ``fast=False`` — наивный
-    эталон: каждый кадр пересчитывается целиком функциями снимка.
+    ``fast=True`` — инкрементально в Numba за O(N + обменов) (src/aggregation_fast.py);
+    ``fast=False`` — наивный эталон: каждый кадр пересчитывается целиком функциями снимка.
     """
     if not fast:
         pairs = np.array([matching_pairs(traj.frame_labels(k)) for k in range(traj.swaps + 1)])
         same = np.array([all_same_count(traj.frame_labels(k)) for k in range(traj.swaps + 1)])
         return pairs.astype(np.int64), same.astype(np.int64)
-    lab = _label_codes(traj.labels)[traj.frames]
-    eq = lab[:, 1:] == lab[:, :-1]
-    edge = np.ones((lab.shape[0], 1), dtype=bool)
-    ok = np.hstack([edge, eq]) & np.hstack([eq, edge])
-    return eq.sum(axis=1).astype(np.int64), ok.sum(axis=1).astype(np.int64)
+    return frame_counts_fast(label_codes(traj.labels), traj.swap_array())
 
 
 def ruler_series(traj: Trajectory, *, fast: bool = True) -> dict[Ruler, np.ndarray]:
@@ -486,6 +506,13 @@ def neighbour_episodes(traj: Trajectory) -> list[Episode]:
     return _episodes_to_real(traj, raw)
 
 
+def episode_array(traj: Trajectory, episodes: Sequence[Episode]) -> np.ndarray:
+    """Эпизоды массивом E × 4 (u, v, t_start, t_end) во внутренних номерах клеток."""
+    index = {cell_id: i for i, cell_id in enumerate(traj.cell_ids)}
+    rows = [(index[e.u], index[e.v], e.t_start, e.t_end) for e in episodes]
+    return np.array(rows, dtype=np.int64).reshape(-1, 4)
+
+
 def neighbour_episodes_naive(traj: Trajectory) -> list[Episode]:
     """Наивный эталон: по каждому кадру все соседние пары, затем отрезки подряд."""
     seen: dict[tuple[int, int], list[int]] = {}
@@ -521,6 +548,7 @@ class DurationGroup:
     from_start: int
     to_finish: int
     inner: int
+    inner_total_frames: int
     inner_mean_frames: float
 
 
@@ -546,6 +574,7 @@ def _group(eps: list[Episode], swaps: int) -> DurationGroup:
         from_start=sum(1 for e in eps if e.t_start == 0),
         to_finish=sum(1 for e in eps if e.t_end == swaps),
         inner=len(inner),
+        inner_total_frames=sum(e.frames for e in inner),
         inner_mean_frames=sum(e.frames for e in inner) / len(inner) if inner else math.nan,
     )
 
