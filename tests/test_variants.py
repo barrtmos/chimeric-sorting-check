@@ -15,9 +15,9 @@ import numpy as np
 import pytest
 
 from src import variants as v
-from src.aggregation import Ruler, random_level
+from src.aggregation import Grid, Ruler, profile, random_level, trajectory
 from src.cells import Action, Cell, Reason, Rule
-from src.engine import run_seed
+from src.engine import Stop, run_seed
 from src.engine_fast import run_seed_fast
 from src.metrics import inversions
 from src.rng import GOLDEN_GAMMA, SplitMix64
@@ -353,3 +353,409 @@ def test_singleton_strata_change_nothing() -> None:
 
 def test_label_codes_of() -> None:
     assert v.label_codes_of([5, 3, 5, 9], [3, 5, 9]).tolist() == [1, 0, 1, 2]
+
+
+# ---------------------------------------------------------------------------
+# Режим «заходами»
+# ---------------------------------------------------------------------------
+
+BURST_COMPOSITIONS = {
+    **COMPOSITIONS,
+    "I|I": ({0: 5, 1: 5}, {0: I, 1: I}),
+    "S|S": ({0: 5, 1: 5}, {0: S, 1: S}),
+}
+LIMITS = [5, 20, v.UNLIMITED_BURST]
+
+
+@pytest.mark.parametrize("name", list(BURST_COMPOSITIONS))
+def test_burst_limit_one_matches_base_engine_bitwise(name: str) -> None:
+    counts, rules = BURST_COMPOSITIONS[name]
+    n = sum(counts.values())
+    for seed in range(6):
+        values = values_for(n, seed)
+        base = run_seed(seed, values, counts, rules, record_history=True)
+        fast_base = run_seed_fast(seed, values, counts, rules)
+        for fast in (False, True):
+            got = v.run_seed_bursts(seed, values, counts, rules, 1, fast=fast, record_history=True)
+            assert replace_history(got.result) == replace_history(base)
+            assert got.result == fast_base
+            for mine, theirs in zip(got.history, base.history, strict=True):
+                assert mine.step == 1 and mine.burst == mine.index
+                assert (mine.rng_before, mine.rng_after) == (theirs.rng_before, theirs.rng_after)
+                assert mine.position == theirs.position and mine.side == theirs.side
+                r = theirs.result
+                assert (mine.action, mine.reason, mine.target, mine.partner) == (
+                    r.action, r.reason, r.target, r.partner)
+                assert (mine.pointer_before, mine.pointer_after) == (r.pointer_before, r.pointer_after)
+                assert mine.order == theirs.order
+            st = got.stats
+            assert st[:, v.BS_BURSTS].sum() == base.attempts == st[:, v.BS_ATTEMPTS_SUM].sum()
+            assert st[:, v.BS_ATTEMPTS_MAX].max() == 1
+
+
+def test_burst_limit_one_on_large_queues() -> None:
+    for counts, rules in [({0: 50, 1: 50}, {0: B, 1: S}), ({0: 50, 1: 50}, {0: I, 1: S}),
+                          ({0: 33, 1: 33, 2: 33}, {0: B, 1: I, 2: S})]:
+        n = sum(counts.values())
+        for seed in (0, 1):
+            got = v.run_seed_bursts(seed, list(range(n)), counts, rules, 1)
+            assert got.result == run_seed_fast(seed, list(range(n)), counts, rules)
+
+
+@pytest.mark.parametrize("name", list(BURST_COMPOSITIONS))
+@pytest.mark.parametrize("limit", LIMITS)
+def test_bursts_python_and_numba_match_attempt_by_attempt(name: str, limit: int) -> None:
+    counts, rules = BURST_COMPOSITIONS[name]
+    n = sum(counts.values())
+    for seed in range(5):
+        values = values_for(n, seed)
+        py = v.run_seed_bursts(seed, values, counts, rules, limit, fast=False, record_history=True)
+        nb = v.run_seed_bursts(seed, values, counts, rules, limit, record_history=True)
+        assert py.result == nb.result
+        assert py.history == nb.history
+        assert np.array_equal(py.stats, nb.stats) and np.array_equal(py.swap_hist, nb.swap_hist)
+        check_burst_history(py, limit)
+
+
+def check_burst_history(run, limit: int) -> None:
+    """Счётчик заходов против истории попыток; заход принадлежит одной клетке."""
+    labels = {c.cell_id: c.label for c in run.result.start}
+    code = {label: i for i, label in enumerate(run.label_order)}
+    bursts: dict[int, list] = {}
+    for s in run.history:
+        bursts.setdefault(s.burst, []).append(s)
+    expected = np.zeros_like(run.stats)
+    hist = np.zeros_like(run.swap_hist)
+    for steps in bursts.values():
+        assert [s.step for s in steps] == list(range(1, len(steps) + 1))
+        assert len({s.initiator for s in steps}) == 1  # заход принадлежит клетке
+        assert len(steps) <= limit
+        for prev, nxt in zip(steps, steps[1:]):  # позиция следует за клеткой
+            assert nxt.position == (prev.target if prev.action is Action.SWAP else prev.position)
+        c = code[labels[steps[0].initiator]]
+        k = sum(s.action is Action.SWAP for s in steps)
+        expected[c, v.BS_BURSTS] += 1
+        expected[c, v.BS_WITH_SWAP] += k > 0
+        expected[c, v.BS_ATTEMPTS_SUM] += len(steps)
+        expected[c, v.BS_ATTEMPTS_MAX] = max(expected[c, v.BS_ATTEMPTS_MAX], len(steps))
+        expected[c, v.BS_SWAPS_SUM] += k
+        expected[c, v.BS_SWAPS_MAX] = max(expected[c, v.BS_SWAPS_MAX], k)
+        hist[c, min(k, len(labels))] += 1
+    expected[:, v.BS_CUT] = run.stats[:, v.BS_CUT]
+    assert np.array_equal(expected, run.stats)
+    assert np.array_equal(hist, run.swap_hist)
+    assert run.stats[:, v.BS_SWAPS_SUM].sum() == run.result.swaps
+    assert run.stats[:, v.BS_ATTEMPTS_SUM].sum() == run.result.attempts
+
+
+def test_burst_input_checks() -> None:
+    counts, rules = COMPOSITIONS["B|B"]
+    for bad in (0, -1, 2.0, True, None):
+        for fast in (False, True):
+            with pytest.raises(ValueError):
+                v.run_seed_bursts(0, list(range(10)), counts, rules, bad, fast=fast)  # type: ignore[arg-type]
+
+
+def test_burst_kernel_is_compiled_with_unsigned_state() -> None:
+    counts, rules = COMPOSITIONS["B+S"]
+    v.run_seed_bursts(0, list(range(9)), counts, rules, 5)
+    kernel = v._run_bursts
+    assert isinstance(kernel, numba.core.registry.CPUDispatcher) and kernel.signatures
+    assert kernel.py_func.__code__.co_varnames[5] == "state"
+    for signature in kernel.signatures:
+        assert signature[5] == numba.types.uint64
+
+
+@pytest.mark.parametrize("limit", [1, 5, 20, 100, v.UNLIMITED_BURST])
+def test_burst_swap_invariants(limit: int) -> None:
+    n = 40
+    for name, rules in [("B|B", {0: B, 1: B}), ("I|I", {0: I, 1: I}), ("B+I", {0: B, 1: I}),
+                        ("S|S", {0: S, 1: S}), ("B+S", {0: B, 1: S}), ("I+S", {0: I, 1: S})]:
+        for seed in range(3):
+            run = v.run_seed_bursts(seed, list(range(n)), {0: 20, 1: 20}, rules, limit)
+            r = run.result
+            inv = inversions([c.value for c in r.start])
+            assert r.stop is Stop.SORTED
+            if S in rules.values():
+                assert r.swaps <= inv
+            else:
+                assert r.swaps == inv
+            assert run.stats[:, v.BS_SWAPS_SUM].sum() == r.swaps
+            assert run.stats[:, v.BS_ATTEMPTS_SUM].sum() == r.attempts
+            assert run.stats[:, v.BS_ATTEMPTS_MAX].max() <= limit
+            assert run.swap_hist.sum() == run.stats[:, v.BS_BURSTS].sum()
+            if limit == v.UNLIMITED_BURST:
+                assert run.stats[:, v.BS_CUT].sum() == 0
+
+
+# Ручные заходы на малых очередях. Клетки задаются явно, ГСЧ подбирается так, чтобы первая
+# позиция попала на нужную клетку.
+
+
+def rng_hitting(position: int, n: int, *, bits: list[int] | None = None) -> SplitMix64:
+    """SplitMix64, у которого первое rand_below(n) — ``position`` (и, если задано, следующие
+    rand_bit — ``bits``)."""
+    for seed in range(100_000):
+        probe = SplitMix64(seed)
+        if probe.rand_below(n) != position:
+            continue
+        if bits is not None and [probe.rand_bit() for _ in bits] != bits:
+            continue
+        return SplitMix64(seed)
+    raise AssertionError("не нашлось seed")
+
+
+def queue(values: list[int], rules: list[Rule], pointers: list[int | None] | None = None) -> list[Cell]:
+    pointers = pointers or [None] * len(values)
+    return [Cell(i, values[i], rules[i], i % 2, pointers[i]) for i in range(len(values))]
+
+
+def first_burst(run) -> list:
+    return [s for s in run.history if s.burst == 1]
+
+
+def test_insertion_with_sorted_prefix_slides_home_in_one_burst() -> None:
+    values = [0, 2, 3, 4, 5, 1, 6]
+    cells = queue(values, [B, B, B, B, B, I, B])
+    run = v.run_bursts(cells, rng_hitting(5, 7), v.UNLIMITED_BURST, record_history=True)
+    burst = first_burst(run)
+    assert [s.action for s in burst] == [Action.SWAP] * 4
+    assert [s.position for s in burst] == [5, 4, 3, 2]
+    assert len(burst) == 4 and burst[-1].order[1] == 5  # клетка со значением 1 — на месте
+    assert all(s.initiator == 5 for s in burst)
+    assert run.result.stop is Stop.SORTED and run.stats[1, v.BS_BURSTS] == 1
+    # С лимитом 2 тот же заход обрезается после двух обменов.
+    cut = v.run_bursts(queue(values, [B, B, B, B, B, I, B]), rng_hitting(5, 7), 2, record_history=True)
+    assert [s.action for s in first_burst(cut)] == [Action.SWAP] * 2
+    assert cut.stats[1, v.BS_CUT] >= 1
+
+
+def test_insertion_burst_ends_at_once_when_blocked() -> None:
+    cells = queue([1, 0, 3, 2, 4], [B, B, B, I, B])
+    run = v.run_bursts(cells, rng_hitting(3, 5), v.UNLIMITED_BURST, record_history=True, max_attempts=1)
+    burst = first_burst(run)
+    assert len(burst) == 1 and burst[0].reason is Reason.PREFIX_UNSORTED
+
+
+def test_selection_scrolls_pointer_swaps_once_and_stops() -> None:
+    # Клетка со значением 1 на позиции 4, указатель с 0: 0 <= 1 — сдвиг; 2 > 1 — обмен.
+    values = [0, 2, 3, 4, 1, 5]
+    cells = queue(values, [B, B, B, B, S, B], [None, None, None, None, 0, None])
+    run = v.run_bursts(cells, rng_hitting(4, 6), v.UNLIMITED_BURST, record_history=True)
+    burst = first_burst(run)
+    assert [s.action for s in burst] == [Action.POINTER, Action.SWAP]
+    assert burst[-1].target == 1 and burst[-1].order[1] == 4
+    assert all(s.initiator == 4 for s in burst)
+    # Если указатель уже на клетке, заход — одна попытка AT_POINTER.
+    cells = queue([0, 1, 3, 2], [B, S, B, B], [None, 1, None, None])
+    run = v.run_bursts(cells, rng_hitting(1, 4), v.UNLIMITED_BURST, record_history=True, max_attempts=1)
+    assert first_burst(run)[0].reason is Reason.AT_POINTER
+
+
+def test_bubble_keeps_going_after_empty_coin_while_other_side_is_bad() -> None:
+    # Клетка 3 на позиции 1: слева 0 (в порядке), справа 2 (не в порядке).
+    # Монетки: влево (пусто), влево (пусто), вправо (обмен) — заход не обрывается на пустых.
+    values = [0, 3, 2, 4, 5]
+    rng = rng_hitting(1, 5, bits=[0, 0, 1])
+    run = v.run_bursts(queue(values, [B] * 5), rng, v.UNLIMITED_BURST, record_history=True)
+    burst = first_burst(run)
+    assert [s.side for s in burst] == [-1, -1, 1]
+    assert [s.action for s in burst] == [Action.NONE, Action.NONE, Action.SWAP]
+    # После обмена клетка 3 на позиции 2: слева 2, справа 4 — оба в порядке, заход окончен.
+    assert len(burst) == 3 and run.result.stop is Stop.SORTED
+
+
+def test_bubble_stops_when_both_neighbours_are_in_order() -> None:
+    values = [1, 0, 2, 3, 5, 4]
+    rng = rng_hitting(2, 6, bits=[1])
+    run = v.run_bursts(queue(values, [B] * 6), rng, v.UNLIMITED_BURST, record_history=True)
+    burst = first_burst(run)
+    assert len(burst) == 1 and burst[0].action is Action.NONE  # 2: соседи 0 и 3 — в порядке
+
+
+def test_bubble_rides_several_swaps_in_one_burst() -> None:
+    values = [5, 0, 1, 2, 3, 4]
+    rng = rng_hitting(0, 6, bits=[1] * 5)
+    run = v.run_bursts(queue(values, [B] * 6), rng, v.UNLIMITED_BURST, record_history=True)
+    burst = first_burst(run)
+    assert [s.action for s in burst] == [Action.SWAP] * 5
+    assert run.stats[:, v.BS_SWAPS_MAX].max() == 5 and run.result.attempts == 5
+
+
+# ---------------------------------------------------------------------------
+# Общий прогон этапа 5: обмен «выбора» с равными, лимит обменов, блоки, tie-break
+# ---------------------------------------------------------------------------
+
+DUP_COMPOSITIONS = {
+    "B+S": ({0: 6, 1: 6}, {0: B, 1: S}),
+    "I+S": ({0: 6, 1: 6}, {0: I, 1: S}),
+    "B+I": ({0: 6, 1: 6}, {0: B, 1: I}),
+    "S|S": ({0: 6, 1: 6}, {0: S, 1: S}),
+    "B+I+S": ({0: 4, 1: 4, 2: 4}, {0: B, 1: I, 2: S}),
+}
+DUP_VALUES = [x % 4 for x in range(12)]  # 4 значения по 3 копии
+
+
+@pytest.mark.parametrize("name", list(DUP_COMPOSITIONS))
+def test_variant_without_swap_equal_is_base_engine_and_bursts(name: str) -> None:
+    counts, rules = DUP_COMPOSITIONS[name]
+    for seed in range(6):
+        for values in (DUP_VALUES, list(range(12))):
+            base = run_seed(seed, values, counts, rules)
+            for fast in (False, True):
+                got = v.run_seed_variant(seed, values, counts, rules, fast=fast, record_snapshots=True)
+                assert got.result == base and got.stop_reason == "sorted"
+                assert int(got.equal_swaps.sum()) == 0
+                for limit in (5, v.UNLIMITED_BURST):
+                    ref = v.run_seed_bursts(seed, values, counts, rules, limit, fast=False, record_history=True)
+                    mine = v.run_seed_variant(seed, values, counts, rules, burst_limit=limit, fast=fast,
+                                              record_snapshots=True, record_history=True)
+                    assert mine.result == ref.result and mine.history == ref.history
+                    assert np.array_equal(mine.stats, ref.stats) and np.array_equal(mine.swap_hist, ref.swap_hist)
+
+
+@pytest.mark.parametrize("name", list(DUP_COMPOSITIONS))
+@pytest.mark.parametrize("limit", [1, v.UNLIMITED_BURST])
+def test_swap_equal_python_and_numba_match(name: str, limit: int) -> None:
+    counts, rules = DUP_COMPOSITIONS[name]
+    for seed in range(5):
+        for max_swaps in (0, 7, 300):
+            py = v.run_seed_variant(seed, DUP_VALUES, counts, rules, burst_limit=limit,
+                                    selection_swap_equal=True, max_swaps=max_swaps, fast=False,
+                                    record_snapshots=True, record_history=True)
+            nb = v.run_seed_variant(seed, DUP_VALUES, counts, rules, burst_limit=limit,
+                                    selection_swap_equal=True, max_swaps=max_swaps,
+                                    record_snapshots=True, record_history=True, history_capacity=10**6)
+            assert py.result == nb.result and py.history == nb.history
+            assert py.stop_reason == nb.stop_reason
+            assert np.array_equal(py.swap_positions, nb.swap_positions)
+            assert np.array_equal(py.stats, nb.stats) and np.array_equal(py.equal_swaps, nb.equal_swaps)
+            assert py.result.swaps <= max_swaps
+            if py.stop_reason == "swap_limit":
+                assert py.result.swaps == max_swaps
+            if py.stop_reason == "sorted":
+                vals = [c.value for c in py.result.final]
+                assert vals == sorted(vals)
+
+
+def test_swap_equal_swaps_with_an_equal_value_and_hits_the_swap_limit() -> None:
+    # Клетка «выбора» со значением 1 на позиции 3, указатель 0; слева 0, 1 — равная.
+    cells = queue([0, 1, 2, 1, 3], [B, B, B, S, B], [None, None, None, 0, None])
+    run = v.run_variant(cells, rng_hitting(3, 5), burst_limit=v.UNLIMITED_BURST,
+                        selection_swap_equal=True, max_swaps=1, record_history=True)
+    burst = first_burst(run)
+    assert [s.action for s in burst] == [Action.POINTER, Action.SWAP]
+    assert burst[-1].target == 1 and int(run.equal_swaps.sum()) == 1
+    assert run.stop_reason == "swap_limit" and run.result.swaps == 1
+    # Базовое правило ту же равную проходит указателем и меняется только с большим (2).
+    base = v.run_variant(queue([0, 1, 2, 1, 3], [B, B, B, S, B], [None, None, None, 0, None]),
+                         rng_hitting(3, 5), burst_limit=v.UNLIMITED_BURST, record_history=True)
+    assert [s.action for s in first_burst(base)] == [Action.POINTER, Action.POINTER, Action.SWAP]
+    assert first_burst(base)[-1].target == 2
+    # Обмен с равным не меняет инверсий: с лимитом снимков по инверсиям его не записать.
+    with pytest.raises(ValueError):
+        v.run_seed_variant(0, DUP_VALUES, *DUP_COMPOSITIONS["S|S"], selection_swap_equal=True)
+
+
+def test_variant_kernel_is_compiled_with_unsigned_state() -> None:
+    v.run_seed_variant(0, DUP_VALUES, *DUP_COMPOSITIONS["B+S"], selection_swap_equal=True, max_swaps=50)
+    kernel = v._run_variant
+    assert isinstance(kernel, numba.core.registry.CPUDispatcher) and kernel.signatures
+    assert kernel.py_func.__code__.co_varnames[5] == "state"
+    for signature in kernel.signatures:
+        assert signature[5] == numba.types.uint64
+
+
+def test_light_trajectory_and_frames_match_full_trajectory() -> None:
+    for seed in range(4):
+        run = v.run_seed_variant(seed, DUP_VALUES, *DUP_COMPOSITIONS["B+I+S"], record_snapshots=True)
+        full = trajectory(run.result)
+        light = v.light_trajectory(run)
+        assert light.swap_positions == full.swap_positions and light.labels == full.labels
+        ks = [run.result.swaps, 0, 3, 3, 1]
+        assert np.array_equal(v.frames_at(12, run.swap_positions, ks), full.frames[ks])
+        assert profile(light, Grid.MAIN) == profile(full, Grid.MAIN)
+
+
+def test_first_sorted_frame() -> None:
+    run = v.run_seed_variant(2, list(range(12)), {0: 6, 1: 6}, {0: B, 1: I})
+    values = [c.value for c in run.result.start]
+    coarse = [x // 3 for x in values]
+    k = v.first_sorted_frame(coarse, run.swap_positions)
+    frames = v.frames_at(12, run.swap_positions, range(run.result.swaps + 1))
+    ok = [all(coarse[f[p]] <= coarse[f[p + 1]] for p in range(11)) for f in frames]
+    assert k == ok.index(True)
+    assert v.first_sorted_frame(values, run.swap_positions) == run.result.swaps
+    assert v.first_sorted_frame([0, 1, 1], np.zeros((0, 2), dtype=np.int64)) == 0
+    assert v.first_sorted_frame([1, 0], np.zeros((0, 2), dtype=np.int64)) is None
+
+
+def test_tie_break_keys_and_same_coarse_start() -> None:
+    cells = queue([2, 0, 2, 1, 0, 2], [B] * 6)
+    keys = v.tie_break_values(cells, SplitMix64(5))
+    assert [k // 3 for k in keys] == [2, 0, 2, 1, 0, 2] and len(set(keys)) == 6
+    for value in (0, 2):
+        ranks = sorted(k % 3 for k, c in zip(keys, cells) if c.value == value)
+        assert ranks == list(range(len(ranks)))
+    run = v.run_seed_variant(3, DUP_VALUES, *DUP_COMPOSITIONS["B+S"], tie_break_seed=77)
+    plain = v.run_seed_variant(3, DUP_VALUES, *DUP_COMPOSITIONS["B+S"])
+    assert [c.value // 3 for c in run.result.start] == [c.value for c in plain.result.start]
+    assert [c.label for c in run.result.start] == [c.label for c in plain.result.start]
+    assert sorted(c.value for c in run.result.start) == list(range(12))
+
+
+def test_block_pairs_on_hand_example() -> None:
+    values = [0, 0, 0, 1, 1, 1, 2, 2, 2]
+    codes = [0, 0, 1, 1, 1, 0, 0, 1, 0]
+    bp = v.block_pairs(codes, values)
+    assert (bp.inside_pairs, bp.boundary_pairs) == (6, 2)
+    assert bp.inside_match == 2  # пары (0,1): 0-0 и (3,4): 1-1; остальные внутри — разные
+    assert bp.boundary_match == 2  # 2|3: 1-1; 5|6: 0-0
+    # По 2+1 клетки в каждом блоке из 3: k(k−1)/B = 2/3 на блок.
+    assert bp.inside_expected == pytest.approx(3 * 2 / 3)
+    assert v.block_index([0, 0, 5, 5, 7]).tolist() == [0, 0, 1, 1, 2]
+
+
+def test_block_position_profile_and_checks() -> None:
+    values = [0, 0, 0, 1, 1, 1]
+    profile_ = v.block_position_profile([0, 1, 1, 1, 0, 0], values, 2)
+    assert profile_.tolist() == [[1, 1], [1, 1], [1, 1]]
+    profile_ = v.block_position_profile([0, 0, 1, 0, 0, 1], values, 2)
+    assert profile_.tolist() == [[2, 0], [2, 0], [0, 2]]
+    with pytest.raises(ValueError):
+        v.block_position_profile([0, 0], [1, 0], 2)
+    with pytest.raises(ValueError):
+        v.block_position_profile([0, 0, 0], [0, 0, 1], 2)
+
+
+def test_block_entry_on_hand_example() -> None:
+    # Значения по стартовым позициям: [1, 0, 1, 0]; блоки: 0 → позиции 0–1, 1 → позиции 2–3.
+    values = [1, 0, 1, 0]
+    swaps = np.array([[0, 1], [1, 2], [1, 2], [2, 3]], dtype=np.int64)
+    # Кадры (клетки по позициям): 0: [0,1,2,3]; 1: [1,0,2,3]; 2: [1,2,0,3]; 3: [1,0,2,3]; 4: [1,0,3,2]
+    entry = v.block_entry(values, swaps)
+    # Клетка 0 (знач. 1): поз 0 → 1 → 2 (вошла на кадре 2) → 1 (вышла на 3) → 1.
+    # Клетка 1 (знач. 0): поз 1 (в блоке) → 0 → 0 → 0 → 0: ни разу не выходила.
+    # Клетка 2 (знач. 1): поз 2 (в блоке) → 2 → 1 (вышла на 2) → 2 (вошла на 3) → 3.
+    # Клетка 3 (знач. 0): поз 3 → 3 → 3 → 3 → 2 (не в блоке на финише).
+    assert entry.first.tolist() == [2, 0, 0, -1]
+    assert entry.last.tolist() == [-1, 0, 3, -1]
+    assert entry.exits.tolist() == [1, 0, 1, 0]
+    # Отсортированный финиш: у каждой клетки последний вход определён.
+    run = v.run_seed_variant(1, DUP_VALUES, *DUP_COMPOSITIONS["B+S"])
+    e = v.block_entry([c.value for c in run.result.start], run.swap_positions)
+    assert (e.last >= 0).all() and (e.first <= e.last).all()
+    assert (e.last <= run.result.swaps).all()
+
+
+def test_value_changes() -> None:
+    values = [0, 1, 1, 0]
+    swaps = np.array([[1, 2], [0, 1], [2, 3], [2, 3]], dtype=np.int64)
+    last, final = v.value_changes(values, swaps)
+    # 1: равные (1,1); 2: 0↔1 — изменение; 3: 1↔0 — изменение; 4: обратно — изменение.
+    assert last == 4 and final.tolist() == [1, 0, 1, 0]
+    assert v.value_changes(values, np.array([[1, 2]], dtype=np.int64))[0] == 0
+    run = v.run_seed_variant(1, DUP_VALUES, *DUP_COMPOSITIONS["S|S"], selection_swap_equal=True, max_swaps=200)
+    last, final = v.value_changes([c.value for c in run.result.start], run.swap_positions)
+    assert final.tolist() == [c.value for c in run.result.final]
+    assert run.result.swaps - last <= int(run.equal_swaps.sum())

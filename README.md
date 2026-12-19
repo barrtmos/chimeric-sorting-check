@@ -49,11 +49,13 @@ Work in progress: no experiment results yet. Done so far: the rules of the three
 │   ├── aggregation.py         # Clustering rulers, same-color runs, 101-point run profile, neighbour episodes
 │   ├── aggregation_fast.py    # Numba kernels: incremental pass over all frames and the recoloring loop
 │   ├── stats.py               # Recoloring control, three peak indicators, paired bootstrap
-│   └── variants.py            # Stage 5 modes: per-label activity, movement counter, stratified shuffling
+│   └── variants.py            # Stage 5 modes: activity, bursts, Selection swapping equals, tie-break, block diagnostics
 │
 ├── experiments/
 │   ├── stage4_baseline.py     # Stage 4: pure rules, mixes, same-rule controls, bootstrap and recoloring
-│   └── stage5_mobility.py     # Stage 5, part 1: fast vs slow bubble and the spatial "x-ray" of the mixes
+│   ├── stage5_mobility.py     # Stage 5, part 1: fast vs slow bubble and the spatial "x-ray" of the mixes
+│   ├── stage5_bursts.py       # Stage 5, part 2: "burst" scheduling as a model of the authors' threads
+│   └── stage5_duplicates.py   # Stage 5, part 3: repeated values, blocks of equals and the equality rule
 │
 ├── results/                   # JSON output of the full experiment runs (seeds and versions inside)
 │
@@ -66,7 +68,9 @@ Work in progress: no experiment results yet. Done so far: the rules of the three
     ├── test_stats.py          # Recoloring, peaks, bootstrap, and a small Numba run through the pipeline
     ├── test_variants.py       # Activity mode vs the base engine, Python vs Numba, movement counter, strata
     ├── test_stage4.py         # Stage 4 experiment: X|X equals pure X, smoke run, independent recount
-    └── test_stage5_mobility.py # Stage 5 experiment: smoke run, link to the base engine, recount of zones
+    ├── test_stage5_mobility.py # Stage 5, part 1: smoke run, link to the base engine, recount of zones
+    ├── test_stage5_bursts.py  # Stage 5, part 2: smoke run, burst length 1 equals the base engine
+    └── test_stage5_duplicates.py # Stage 5, part 3: smoke run, link to the base engine and burst mode
 ```
 
 The RNG and the rulers are carried over from the previous project without changes to their logic; the Numba RNG functions now have explicit signatures with an unsigned 64-bit state, so a state handed back from Python as a plain integer can no longer be compiled as a signed one.
@@ -81,7 +85,9 @@ The measuring tools (`src/aggregation.py`, `src/stats.py`) work for any number o
 
 The stage 5 modes live in a separate module (`src/variants.py`), so the checked modules of stages 2–4 stay untouched. Each label gets an integer activity from 1 to 100 %: a cell of a label below 100 % draws one extra number and skips the attempt with the complementary probability; at 100 % no extra number is drawn, so a run with every label at 100 % is bit-for-bit the run of the base engine. A movement counter splits the run into quarters by completed swaps and counts, per label, attempts, swaps started, moves caused by others, blocked Insertion attempts, Selection pointer steps, and the length and signed direction of moves. Stratified shuffling redeals labels only inside strata (cells already in place vs the rest, the sorted left prefix vs the tail, ten position zones), keeping the exact number of each label in each stratum. Each mode has a Python reference and a Numba twin checked attempt by attempt.
 
-The experiment scripts write one JSON file each to `results/` and are run as `python -m experiments.<name> --out results/<name>.json`; `stage5_mobility` also prints a compact summary, or rebuilds it from a finished file with `--summary`. Both run in about 3–4 minutes on 100 seeds per composition.
+The burst mode models a thread that holds the lock: a randomly chosen cell keeps making attempts while it can still act and while the burst is shorter than a limit; the burst belongs to the cell and follows it after each swap, and with a limit of 1 the run is bit-for-bit the base engine. A general stage 5 run adds a Selection variant that also swaps with equal values (it needs an explicit swap limit, since such swaps do not reduce inversions and can repeat forever), a fixed random tie-break for repeated values, and the exact stop reason. It records swap positions instead of full snapshots and restores any frame by replaying them, so long runs and N = 200 fit in memory. Block diagnostics for repeated values split same-label neighbours into pairs inside blocks of equal values and pairs on block boundaries, shuffle labels inside blocks, profile positions inside a block and track when each cell enters its final block.
+
+The experiment scripts write one JSON file each to `results/` and are run as `python -m experiments.<name> --out results/<name>.json`; `stage5_mobility` also prints a compact summary, or rebuilds it from a finished file with `--summary`. A full run takes from about 3 to 11 minutes on 100 seeds per composition.
 
 ```bash
 # Set up a virtual environment (Python 3.12+)

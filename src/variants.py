@@ -27,6 +27,16 @@
    номера; внутри страты — Фишер — Йетс по её позициям в порядке возрастания, как
    ``SplitMix64.shuffle``. Каждый повтор перемешивает реальные метки заново.
 
+5. Общий прогон этапа 5 (задание 09): длина захода, вариант «выбора» с обменом с равными
+   (``selection_swap_equal``), явный лимит обменов и причина остановки; вместо снимков
+   пишутся позиции обменов, кадры восстанавливаются прокруткой. Плюс диагностика блоков
+   равных значений и фиксированное разрешение ничьих (tie-break).
+
+4. Режим «заходами» (задание 08): выбранная клетка делает серию попыток подряд, пока может
+   действовать и пока не исчерпана длина захода ``burst_limit``; при burst_limit = 1 прогон
+   побитно совпадает с базовым движком. Эталон — ``run_bursts``, близнец —
+   ``run_bursts_fast``; правила продолжения — в разделе «Режим заходами» ниже.
+
 Состояние ГСЧ передаётся в ядра только как ``np.uint64`` (первым аргументом у ядер
 перемешивания, шестым — у цикла попыток, как в ``engine_fast._run``).
 """
@@ -39,19 +49,27 @@ from dataclasses import dataclass, replace
 import numpy as np
 from numba import njit
 
-from src.cells import LEFT, RIGHT, Action, Cell, Reason, Rule, attempt
+from src.cells import LEFT, RIGHT, Action, Attempt, Cell, Reason, Rule, attempt
 from src.checks import check_non_negative, check_queue, check_rng_state, check_seed
 from src.engine import DEFAULT_MAX_ATTEMPTS, RunResult, Stop, layout
 from src.engine_fast import (
     ACTIONS,
     BUBBLE,
+    INSERTION,
     NO_TARGET,
+    NONE,
+    R_AT_POINTER,
+    R_POINTER_OUTSIDE,
     R_PREFIX_UNSORTED,
+    R_TARGET_BIGGER,
+    R_TARGET_NOT_BIGGER,
     REASONS,
     RULE_CODES,
+    SELECTION,
     SWAP,
     POINTER,
     _attempt,
+    _swap,
 )
 from src.metrics import inversions
 from src.rng import SplitMix64
@@ -691,3 +709,1099 @@ def label_codes_of(labels: Sequence[Hashable], label_order: Sequence[Hashable]) 
     """Метки -> коды по заданному порядку меток."""
     index = {label: i for i, label in enumerate(label_order)}
     return np.array([index[label] for label in labels], dtype=np.int64)
+
+
+# ---------------------------------------------------------------------------
+# Режим «заходами» (задание 08, Гипотеза 1)
+# ---------------------------------------------------------------------------
+#
+# Заход начинается с одной случайной позиции ``rand_below(N)`` и принадлежит КЛЕТКЕ: при
+# обмене её позиция обновляется (pos = target). Первая попытка делается всегда, как в
+# базовом движке (у пузырька — с монеткой). Дальше заход продолжается, пока очередь не
+# упорядочена, не исчерпан общий лимит попыток, попыток в заходе меньше ``burst_limit`` и
+# клетка ещё способна действовать (``can_act``, проверяется после каждой попытки):
+#   пузырёк — хотя бы один из имеющихся соседей не в порядке; монетка бросается на каждой
+#             попытке, пустая попытка в «хорошую» сторону заход не обрывает;
+#   вставка — последняя попытка была обменом и pos > 0 и value < левого соседа (после
+#             обмена влево префикс слева остаётся отсортированным; если попытка не была
+#             обменом, заход окончен);
+#   выбор   — 0 <= pointer < N и pointer != pos (после обмена pointer == pos — конец).
+# При burst_limit = 1 продолжения нет совсем, и расход ГСЧ — тот же, что у базового
+# движка: позиция, монетка (у пузырька), попытка. Поэтому прогон побитно совпадает с
+# ``engine.run_seed`` / ``engine_fast.run_seed_fast``.
+
+UNLIMITED_BURST = 10_000
+"""«До насыщения»: безопасный потолок длины захода (упирание в него считается отдельно)."""
+
+# Поля счётчика заходов по меткам.
+(BS_BURSTS, BS_WITH_SWAP, BS_ATTEMPTS_SUM, BS_ATTEMPTS_MAX, BS_SWAPS_SUM, BS_SWAPS_MAX,
+ BS_CUT) = range(7)
+BS_FIELDS = (
+    "bursts", "bursts_with_swap", "attempts_sum", "attempts_max", "swaps_sum", "swaps_max",
+    "cut_by_limit",
+)
+
+# Столбцы целочисленной истории близнеца в режиме заходов.
+(BH_BURST, BH_STEP, BH_POSITION, BH_SIDE, BH_ACTION, BH_REASON, BH_INITIATOR, BH_TARGET,
+ BH_PARTNER, BH_POINTER_BEFORE, BH_POINTER_AFTER, BH_SWAPS) = range(12)
+BH_COLUMNS = 12
+
+
+@dataclass(frozen=True)
+class BurstStep:
+    """Одна попытка в режиме заходов (одинаковый вид у эталона и близнеца).
+
+    ``burst`` — номер захода (с 1), ``step`` — номер попытки внутри захода (с 1),
+    ``position`` — позиция клетки перед попыткой. ``rng_before`` первой попытки захода —
+    состояние до выбора позиции (как в истории движка), у остальных — до монетки. Остальное — как у ``cells.Attempt``.
+    """
+
+    index: int
+    burst: int
+    step: int
+    rng_before: int
+    position: int
+    side: int | None
+    initiator: int
+    action: Action
+    reason: Reason
+    target: int | None
+    partner: int | None
+    pointer_before: int | None
+    pointer_after: int | None
+    swaps: int
+    rng_after: int
+    order: tuple[int, ...]
+
+
+@dataclass(frozen=True)
+class BurstRun:
+    """Итог прогона в режиме заходов.
+
+    ``stats`` — метки × len(BS_FIELDS) (int64); ``swap_hist[c, k]`` — сколько заходов
+    клеток метки с кодом c сделали ровно k обменов (k от 0 до N, больше N — в N).
+    """
+
+    result: RunResult
+    history: list[BurstStep] | None
+    stats: np.ndarray
+    swap_hist: np.ndarray
+    label_order: tuple[int, ...]
+
+
+def check_burst_limit(burst_limit: object) -> None:
+    if isinstance(burst_limit, bool) or not isinstance(burst_limit, int) or burst_limit < 1:
+        raise ValueError(f"длина захода должна быть целым >= 1, получено {burst_limit!r}")
+
+
+def can_act(cells: Sequence[Cell], position: int, last_swap: bool) -> bool:
+    """Может ли клетка на ``position`` продолжать заход (правила — в описании выше)."""
+    n = len(cells)
+    cell = cells[position]
+    value = cell.value
+    if cell.rule is Rule.BUBBLE:
+        return (position > 0 and value < cells[position - 1].value) or (
+            position < n - 1 and value > cells[position + 1].value
+        )
+    if cell.rule is Rule.INSERTION:
+        return last_swap and position > 0 and value < cells[position - 1].value
+    pointer = cell.pointer
+    return pointer is not None and 0 <= pointer < n and pointer != position
+
+
+def run_bursts(
+    cells: list[Cell],
+    rng: SplitMix64,
+    burst_limit: int,
+    *,
+    seed: int | None = None,
+    max_attempts: int = DEFAULT_MAX_ATTEMPTS,
+    record_snapshots: bool = True,
+    record_history: bool = False,
+) -> BurstRun:
+    """Эталон на Python: цикл заходов над ``cells`` (меняется на месте)."""
+    check_queue(cells)
+    check_non_negative("лимит попыток", max_attempts)
+    check_burst_limit(burst_limit)
+    label_order = tuple(sorted({c.label for c in cells}))
+    code = {label: i for i, label in enumerate(label_order)}
+
+    n = len(cells)
+    start = tuple(replace(c) for c in cells)
+    rng_start = rng.state
+    snapshots: list[tuple[int, ...]] | None = [] if record_snapshots else None
+    history: list[BurstStep] | None = [] if record_history else None
+    stats = np.zeros((len(label_order), len(BS_FIELDS)), dtype=np.int64)
+    swap_hist = np.zeros((len(label_order), n + 1), dtype=np.int64)
+
+    bad = [cells[i].value > cells[i + 1].value for i in range(n - 1)]
+    unsorted_pairs = sum(bad)
+    attempts = 0
+    swaps = 0
+    bursts = 0
+
+    while unsorted_pairs > 0 and attempts < max_attempts:
+        bursts += 1
+        rng_before = rng.state  # первая попытка захода — с выбора позиции, как в движке
+        position = rng.rand_below(n)
+        c = code[cells[position].label]
+        step = 0
+        burst_swaps = 0
+        cut = False
+        while True:
+            if step > 0:
+                rng_before = rng.state
+            attempts += 1
+            step += 1
+            side = None
+            if cells[position].rule is Rule.BUBBLE:
+                side = RIGHT if rng.rand_bit() else LEFT
+            before = position
+            result = attempt(cells, position, side)
+            swapped = result.action is Action.SWAP
+            if swapped:
+                assert result.target is not None
+                swaps += 1
+                burst_swaps += 1
+                for k in {position - 1, position, result.target - 1, result.target}:
+                    if 0 <= k < n - 1:
+                        now = cells[k].value > cells[k + 1].value
+                        unsorted_pairs += now - bad[k]
+                        bad[k] = now
+                if snapshots is not None:
+                    snapshots.append(tuple(x.cell_id for x in cells))
+                position = result.target
+            if history is not None:
+                history.append(BurstStep(
+                    index=attempts, burst=bursts, step=step, rng_before=rng_before,
+                    position=before, side=side, initiator=result.initiator,
+                    action=result.action, reason=result.reason, target=result.target,
+                    partner=result.partner, pointer_before=result.pointer_before,
+                    pointer_after=result.pointer_after, swaps=swaps, rng_after=rng.state,
+                    order=tuple(x.cell_id for x in cells),
+                ))
+            if unsorted_pairs == 0 or attempts >= max_attempts:
+                break
+            if not can_act(cells, position, swapped):
+                break
+            if step >= burst_limit:
+                cut = True
+                break
+        stats[c, BS_BURSTS] += 1
+        stats[c, BS_WITH_SWAP] += burst_swaps > 0
+        stats[c, BS_ATTEMPTS_SUM] += step
+        stats[c, BS_ATTEMPTS_MAX] = max(stats[c, BS_ATTEMPTS_MAX], step)
+        stats[c, BS_SWAPS_SUM] += burst_swaps
+        stats[c, BS_SWAPS_MAX] = max(stats[c, BS_SWAPS_MAX], burst_swaps)
+        stats[c, BS_CUT] += cut
+        swap_hist[c, min(burst_swaps, n)] += 1
+
+    stop = Stop.SORTED if unsorted_pairs == 0 else Stop.ATTEMPT_LIMIT
+    result_run = RunResult(
+        seed=seed, start=start, rng_start=rng_start, final=cells, rng_final=rng.state,
+        attempts=attempts, swaps=swaps, stop=stop, max_attempts=max_attempts,
+        snapshots=snapshots, history=None,
+    )
+    return BurstRun(result_run, history, stats, swap_hist, label_order)
+
+
+@njit(cache=True)
+def _can_act(values, rules, pointers, position, last_swap):
+    n = values.shape[0]
+    value = values[position]
+    rule = rules[position]
+    if rule == BUBBLE:
+        return (position > 0 and value < values[position - 1]) or (
+            position < n - 1 and value > values[position + 1]
+        )
+    if rule == INSERTION:
+        return last_swap and position > 0 and value < values[position - 1]
+    pointer = pointers[position]
+    return 0 <= pointer < n and pointer != position
+
+
+@njit(cache=True)
+def _run_bursts(
+    ids, values, rules, codes, pointers, state, max_attempts, burst_limit,
+    record_snapshots, snapshots, stats, swap_hist,
+    record_history, hist_int, hist_rng, hist_ids,
+):
+    """Цикл заходов. Возвращает (попытки, обмены, сортирована ли, состояние ГСЧ, статус)."""
+    n = values.shape[0]
+    bad = np.zeros(max(n - 1, 0), dtype=np.bool_)
+    unsorted_pairs = 0
+    for k in range(n - 1):
+        if values[k] > values[k + 1]:
+            bad[k] = True
+            unsorted_pairs += 1
+
+    attempts = 0
+    swaps = 0
+    bursts = 0
+    status = STATUS_OK
+    while unsorted_pairs > 0 and attempts < max_attempts and status == STATUS_OK:
+        bursts += 1
+        rng_before = state  # первая попытка захода — с выбора позиции, как в движке
+        state, position = rng_rand_below(state, n)
+        c = codes[position]
+        step = 0
+        burst_swaps = 0
+        cut = False
+        while True:
+            if record_history and attempts >= hist_int.shape[0]:
+                status = STATUS_HISTORY_FULL
+                break
+            if step > 0:
+                rng_before = state
+            attempts += 1
+            step += 1
+            side = 0
+            if rules[position] == BUBBLE:
+                state, bit = rng_rand_bit(state)
+                side = 1 if bit == 1 else -1
+            before = position
+            initiator = ids[position]
+            action, reason, target, partner, p_before, p_after = _attempt(
+                ids, values, rules, codes, pointers, position, side
+            )
+            swapped = action == SWAP
+            if swapped:
+                swaps += 1
+                burst_swaps += 1
+                for k in (position - 1, position, target - 1, target):
+                    if 0 <= k < n - 1:
+                        now = values[k] > values[k + 1]
+                        if now != bad[k]:
+                            unsorted_pairs += 1 if now else -1
+                            bad[k] = now
+                if record_snapshots:
+                    if swaps > snapshots.shape[0]:
+                        status = STATUS_SNAPSHOTS_FULL
+                        break
+                    snapshots[swaps - 1, :] = ids
+                position = target
+            if record_history:
+                row = attempts - 1
+                hist_rng[row, 0] = rng_before
+                hist_rng[row, 1] = state
+                hist_int[row, 0] = bursts
+                hist_int[row, 1] = step
+                hist_int[row, 2] = before
+                hist_int[row, 3] = side
+                hist_int[row, 4] = action
+                hist_int[row, 5] = reason
+                hist_int[row, 6] = initiator
+                hist_int[row, 7] = target
+                hist_int[row, 8] = partner
+                hist_int[row, 9] = p_before
+                hist_int[row, 10] = p_after
+                hist_int[row, 11] = swaps
+                hist_ids[row, :] = ids
+            if unsorted_pairs == 0 or attempts >= max_attempts:
+                break
+            if not _can_act(values, rules, pointers, position, swapped):
+                break
+            if step >= burst_limit:
+                cut = True
+                break
+        stats[c, 0] += 1
+        if burst_swaps > 0:
+            stats[c, 1] += 1
+        stats[c, 2] += step
+        if step > stats[c, 3]:
+            stats[c, 3] = step
+        stats[c, 4] += burst_swaps
+        if burst_swaps > stats[c, 5]:
+            stats[c, 5] = burst_swaps
+        if cut:
+            stats[c, 6] += 1
+        swap_hist[c, min(burst_swaps, n)] += 1
+
+    return attempts, swaps, unsorted_pairs == 0, state, status
+
+
+def _decode_bursts(hist_int: np.ndarray, hist_rng: np.ndarray, hist_ids: np.ndarray) -> list[BurstStep]:
+    steps = []
+    for row in range(hist_int.shape[0]):
+        h = [int(x) for x in hist_int[row]]
+        reason = REASONS[h[BH_REASON]]
+        has_pointer = h[BH_POINTER_BEFORE] != -1
+        steps.append(BurstStep(
+            index=row + 1,
+            burst=h[BH_BURST],
+            step=h[BH_STEP],
+            rng_before=int(hist_rng[row, 0]),
+            position=h[BH_POSITION],
+            side=None if h[BH_SIDE] == 0 else h[BH_SIDE],
+            initiator=h[BH_INITIATOR],
+            action=ACTIONS[h[BH_ACTION]],
+            reason=reason,
+            target=None if reason in NO_TARGET else h[BH_TARGET],
+            partner=None if h[BH_PARTNER] == -1 else h[BH_PARTNER],
+            pointer_before=h[BH_POINTER_BEFORE] if has_pointer else None,
+            pointer_after=h[BH_POINTER_AFTER] if has_pointer else None,
+            swaps=h[BH_SWAPS],
+            rng_after=int(hist_rng[row, 1]),
+            order=tuple(int(x) for x in hist_ids[row]),
+        ))
+    return steps
+
+
+def run_bursts_fast(
+    cells: list[Cell],
+    rng_state: int,
+    burst_limit: int,
+    *,
+    seed: int | None = None,
+    max_attempts: int = DEFAULT_MAX_ATTEMPTS,
+    record_snapshots: bool = True,
+    record_history: bool = False,
+    history_capacity: int = DEFAULT_HISTORY_CAPACITY,
+) -> BurstRun:
+    """Как ``run_bursts``, но цикл заходов — в Numba (очередь ``cells`` не меняется)."""
+    check_queue(cells)
+    check_rng_state(rng_state)
+    check_non_negative("лимит попыток", max_attempts)
+    check_non_negative("ёмкость истории", history_capacity)
+    check_burst_limit(burst_limit)
+    label_order = tuple(sorted({c.label for c in cells}))
+    code = {label: i for i, label in enumerate(label_order)}
+
+    n = len(cells)
+    start = tuple(replace(c) for c in cells)
+    ids = np.array([c.cell_id for c in cells], dtype=np.int64)
+    values = np.array([c.value for c in cells], dtype=np.int64)
+    rules = np.array([RULE_CODES[c.rule] for c in cells], dtype=np.int64)
+    codes = np.array([code[c.label] for c in cells], dtype=np.int64)
+    pointers = np.array([-1 if c.pointer is None else c.pointer for c in cells], dtype=np.int64)
+
+    snap_rows = inversions([c.value for c in cells]) if record_snapshots else 0
+    snapshots = np.zeros((snap_rows, n), dtype=np.int64)
+    stats = np.zeros((len(label_order), len(BS_FIELDS)), dtype=np.int64)
+    swap_hist = np.zeros((len(label_order), n + 1), dtype=np.int64)
+    hist_rows = min(max_attempts, history_capacity) if record_history else 0
+    hist_int = np.zeros((hist_rows, BH_COLUMNS), dtype=np.int64)
+    hist_rng = np.zeros((hist_rows, 2), dtype=np.uint64)
+    hist_ids = np.zeros((hist_rows, n), dtype=np.int64)
+
+    attempts, swaps, done, state, status = _run_bursts(
+        ids, values, rules, codes, pointers, np.uint64(rng_state), max_attempts, burst_limit,
+        record_snapshots, snapshots, stats, swap_hist,
+        record_history, hist_int, hist_rng, hist_ids,
+    )
+    if status == STATUS_SNAPSHOTS_FULL:
+        raise RuntimeError("обменов больше, чем инверсий на старте: нарушено свойство движка")
+    if status == STATUS_HISTORY_FULL:
+        raise RuntimeError(f"история не поместилась в {hist_rows} попыток; увеличьте history_capacity")
+
+    by_id = {c.cell_id: c for c in cells}
+    final = []
+    for k in range(n):
+        base = by_id[int(ids[k])]
+        pointer = int(pointers[k])
+        final.append(replace(base, pointer=None if pointer == -1 else pointer))
+    a = int(attempts)
+    result = RunResult(
+        seed=seed, start=start, rng_start=int(rng_state), final=final, rng_final=int(state),
+        attempts=a, swaps=int(swaps), stop=Stop.SORTED if done else Stop.ATTEMPT_LIMIT,
+        max_attempts=max_attempts,
+        snapshots=[tuple(int(x) for x in row) for row in snapshots[: int(swaps)]]
+        if record_snapshots else None,
+        history=None,
+    )
+    history = _decode_bursts(hist_int[:a], hist_rng[:a], hist_ids[:a]) if record_history else None
+    return BurstRun(result, history, stats, swap_hist, label_order)
+
+
+def run_seed_bursts(
+    seed: int,
+    values: Sequence[int],
+    label_counts: Mapping[int, int],
+    rules: Mapping[int, Rule],
+    burst_limit: int,
+    *,
+    fast: bool = True,
+    max_attempts: int = DEFAULT_MAX_ATTEMPTS,
+    record_snapshots: bool = True,
+    record_history: bool = False,
+    history_capacity: int = DEFAULT_HISTORY_CAPACITY,
+) -> BurstRun:
+    """Раскладка как у ``engine.run_seed`` (общая, Python), затем прогон заходами."""
+    check_seed(seed)
+    check_burst_limit(burst_limit)
+    rng = SplitMix64(seed)
+    cells = layout(rng, values, label_counts, rules)
+    if fast:
+        return run_bursts_fast(
+            cells, rng.state, burst_limit, seed=seed, max_attempts=max_attempts,
+            record_snapshots=record_snapshots, record_history=record_history,
+            history_capacity=history_capacity,
+        )
+    return run_bursts(
+        cells, rng, burst_limit, seed=seed, max_attempts=max_attempts,
+        record_snapshots=record_snapshots, record_history=record_history,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Общий прогон этапа 5: заходы + обмен «выбора» с равными + лимит обменов (задание 09)
+# ---------------------------------------------------------------------------
+#
+# Вариант правила «выбора» ``selection_swap_equal``: знак «>=» заменён на «>». Клетка двигает
+# указатель, только если её значение строго больше значения под указателем, и меняется
+# местами, если оно меньше ИЛИ РАВНО (кроме pointer == pos). Обмен с равным не меняет
+# последовательность значений и не уменьшает число инверсий, поэтому число обменов не
+# ограничено стартовыми инверсиями: прогон с этим вариантом требует явного ``max_swaps``,
+# а буфер обменов берётся по этому лимиту. Остальные правила и порядок расхода ГСЧ — как у
+# режима заходов; при selection_swap_equal = False и без лимита обменов прогон совпадает с
+# ``run_bursts`` (а при burst_limit = 1 — с базовым движком).
+#
+# Причина остановки (``stop_reason``): «sorted» — значения упорядочены по неубыванию (первое
+# достижение); «swap_limit» — достигнут лимит обменов; «attempt_limit» — лимит попыток.
+# В ``RunResult.stop`` лимит обменов виден как ATTEMPT_LIMIT (перечень остановок движка
+# не меняется), точная причина — в ``VariantRun.stop_reason``.
+
+STOP_REASONS = ("sorted", "swap_limit", "attempt_limit")
+NO_SWAP_LIMIT = 2**62
+
+
+def attempt_variant(cells: list[Cell], position: int, side: int | None, swap_equal: bool) -> Attempt:
+    """Попытка клетки по правилу; у «выбора» при ``swap_equal`` — вариант с обменом с равными."""
+    cell = cells[position]
+    if not swap_equal or cell.rule is not Rule.SELECTION:
+        return attempt(cells, position, side)
+    if not 0 <= position < len(cells):
+        raise IndexError(f"позиция {position} вне очереди длины {len(cells)}")
+    pointer = cell.pointer
+    assert pointer is not None
+    base = dict(initiator=cell.cell_id, rule=cell.rule, position=position, pointer_before=pointer)
+    if pointer == position:
+        return Attempt(target=pointer, action=Action.NONE, reason=Reason.AT_POINTER, partner=None,
+                       pointer_after=pointer, **base)
+    if not 0 <= pointer < len(cells):
+        return Attempt(target=None, action=Action.NONE, reason=Reason.POINTER_OUTSIDE, partner=None,
+                       pointer_after=pointer, **base)
+    other = cells[pointer]
+    if cell.value > other.value:
+        cell.pointer = pointer + 1
+        return Attempt(target=pointer, action=Action.POINTER, reason=Reason.TARGET_NOT_BIGGER,
+                       partner=None, pointer_after=pointer + 1, **base)
+    cells[position], cells[pointer] = cells[pointer], cells[position]
+    return Attempt(target=pointer, action=Action.SWAP, reason=Reason.TARGET_BIGGER,
+                   partner=other.cell_id, pointer_after=pointer, **base)
+
+
+@dataclass(frozen=True)
+class VariantRun:
+    """Итог общего прогона.
+
+    ``swap_positions`` — S × 2 (int64): какие две позиции (a < b) поменялись в каждом обмене;
+    ``equal_swaps[c]`` — сколько обменов метки c были с равным значением; ``stats`` и
+    ``swap_hist`` — счётчик заходов, как у ``BurstRun``.
+    """
+
+    result: RunResult
+    stop_reason: str
+    swap_positions: np.ndarray
+    history: list[BurstStep] | None
+    stats: np.ndarray
+    swap_hist: np.ndarray
+    equal_swaps: np.ndarray
+    label_order: tuple[int, ...]
+
+
+def _swap_capacity(cells: Sequence[Cell], swap_equal: bool, max_swaps: int | None) -> int:
+    if max_swaps is not None:
+        check_non_negative("лимит обменов", max_swaps)
+        return max_swaps
+    if swap_equal:
+        raise ValueError("при selection_swap_equal = True нужен явный лимит обменов max_swaps")
+    return inversions([c.value for c in cells])
+
+
+def _stop_reason(unsorted_pairs: int, swaps: int, max_swaps: int) -> str:
+    if unsorted_pairs == 0:
+        return "sorted"
+    if swaps >= max_swaps:
+        return "swap_limit"
+    return "attempt_limit"
+
+
+def _snapshots_from(start_ids: Sequence[int], swap_positions: np.ndarray) -> list[tuple[int, ...]]:
+    order = list(start_ids)
+    out = []
+    for a, b in swap_positions.tolist():
+        order[a], order[b] = order[b], order[a]
+        out.append(tuple(order))
+    return out
+
+
+def run_variant(
+    cells: list[Cell],
+    rng: SplitMix64,
+    *,
+    burst_limit: int = 1,
+    selection_swap_equal: bool = False,
+    max_swaps: int | None = None,
+    seed: int | None = None,
+    max_attempts: int = DEFAULT_MAX_ATTEMPTS,
+    record_snapshots: bool = False,
+    record_history: bool = False,
+) -> VariantRun:
+    """Эталон на Python: общий прогон над ``cells`` (меняется на месте)."""
+    check_queue(cells)
+    check_non_negative("лимит попыток", max_attempts)
+    check_burst_limit(burst_limit)
+    capacity = _swap_capacity(cells, selection_swap_equal, max_swaps)
+    limit = NO_SWAP_LIMIT if max_swaps is None else max_swaps
+    label_order = tuple(sorted({c.label for c in cells}))
+    code = {label: i for i, label in enumerate(label_order)}
+
+    n = len(cells)
+    start = tuple(replace(c) for c in cells)
+    rng_start = rng.state
+    history: list[BurstStep] | None = [] if record_history else None
+    stats = np.zeros((len(label_order), len(BS_FIELDS)), dtype=np.int64)
+    swap_hist = np.zeros((len(label_order), n + 1), dtype=np.int64)
+    equal_swaps = np.zeros(len(label_order), dtype=np.int64)
+    positions: list[tuple[int, int]] = []
+
+    bad = [cells[i].value > cells[i + 1].value for i in range(n - 1)]
+    unsorted_pairs = sum(bad)
+    attempts = 0
+    swaps = 0
+    bursts = 0
+
+    while unsorted_pairs > 0 and attempts < max_attempts and swaps < limit:
+        bursts += 1
+        rng_before = rng.state
+        position = rng.rand_below(n)
+        c = code[cells[position].label]
+        step = 0
+        burst_swaps = 0
+        cut = False
+        while True:
+            if step > 0:
+                rng_before = rng.state
+            attempts += 1
+            step += 1
+            side = None
+            if cells[position].rule is Rule.BUBBLE:
+                side = RIGHT if rng.rand_bit() else LEFT
+            before = position
+            value = cells[position].value
+            result = attempt_variant(cells, position, side, selection_swap_equal)
+            swapped = result.action is Action.SWAP
+            if swapped:
+                assert result.target is not None
+                if len(positions) >= capacity:
+                    raise RuntimeError("обменов больше, чем вмещает буфер: нарушено свойство движка")
+                swaps += 1
+                burst_swaps += 1
+                if cells[position].value == value:
+                    equal_swaps[c] += 1
+                for k in {position - 1, position, result.target - 1, result.target}:
+                    if 0 <= k < n - 1:
+                        now = cells[k].value > cells[k + 1].value
+                        unsorted_pairs += now - bad[k]
+                        bad[k] = now
+                positions.append((min(position, result.target), max(position, result.target)))
+                position = result.target
+            if history is not None:
+                history.append(BurstStep(
+                    index=attempts, burst=bursts, step=step, rng_before=rng_before,
+                    position=before, side=side, initiator=result.initiator,
+                    action=result.action, reason=result.reason, target=result.target,
+                    partner=result.partner, pointer_before=result.pointer_before,
+                    pointer_after=result.pointer_after, swaps=swaps, rng_after=rng.state,
+                    order=tuple(x.cell_id for x in cells),
+                ))
+            if unsorted_pairs == 0 or attempts >= max_attempts or swaps >= limit:
+                break
+            if not can_act(cells, position, swapped):
+                break
+            if step >= burst_limit:
+                cut = True
+                break
+        stats[c, BS_BURSTS] += 1
+        stats[c, BS_WITH_SWAP] += burst_swaps > 0
+        stats[c, BS_ATTEMPTS_SUM] += step
+        stats[c, BS_ATTEMPTS_MAX] = max(stats[c, BS_ATTEMPTS_MAX], step)
+        stats[c, BS_SWAPS_SUM] += burst_swaps
+        stats[c, BS_SWAPS_MAX] = max(stats[c, BS_SWAPS_MAX], burst_swaps)
+        stats[c, BS_CUT] += cut
+        swap_hist[c, min(burst_swaps, n)] += 1
+
+    swap_positions = np.array(positions, dtype=np.int64).reshape(-1, 2)
+    result_run = RunResult(
+        seed=seed, start=start, rng_start=rng_start, final=cells, rng_final=rng.state,
+        attempts=attempts, swaps=swaps,
+        stop=Stop.SORTED if unsorted_pairs == 0 else Stop.ATTEMPT_LIMIT,
+        max_attempts=max_attempts,
+        snapshots=_snapshots_from([c.cell_id for c in start], swap_positions) if record_snapshots else None,
+        history=None,
+    )
+    return VariantRun(result_run, _stop_reason(unsorted_pairs, swaps, limit), swap_positions, history,
+                      stats, swap_hist, equal_swaps, label_order)
+
+
+@njit(cache=True)
+def _attempt_variant(ids, values, rules, codes, pointers, position, side, swap_equal):
+    """Как ``engine_fast._attempt``; у «выбора» при ``swap_equal`` — обмен с равными."""
+    if not swap_equal or rules[position] != SELECTION:
+        return _attempt(ids, values, rules, codes, pointers, position, side)
+    n = values.shape[0]
+    pointer = pointers[position]
+    if pointer == position:
+        return NONE, R_AT_POINTER, pointer, -1, pointer, pointer
+    if pointer < 0 or pointer >= n:
+        return NONE, R_POINTER_OUTSIDE, -1, -1, pointer, pointer
+    if values[position] > values[pointer]:
+        pointers[position] = pointer + 1
+        return POINTER, R_TARGET_NOT_BIGGER, pointer, -1, pointer, pointer + 1
+    partner = ids[pointer]
+    _swap(ids, values, rules, codes, pointers, position, pointer)
+    return SWAP, R_TARGET_BIGGER, pointer, partner, pointer, pointer
+
+
+@njit(cache=True)
+def _run_variant(
+    ids, values, rules, codes, pointers, state, max_attempts, burst_limit, swap_equal, max_swaps,
+    swap_buf, stats, swap_hist, equal_swaps,
+    record_history, hist_int, hist_rng, hist_ids,
+):
+    """Общий цикл. Возвращает (попытки, обмены, неупорядоченных пар, состояние ГСЧ, статус)."""
+    n = values.shape[0]
+    bad = np.zeros(max(n - 1, 0), dtype=np.bool_)
+    unsorted_pairs = 0
+    for k in range(n - 1):
+        if values[k] > values[k + 1]:
+            bad[k] = True
+            unsorted_pairs += 1
+
+    attempts = 0
+    swaps = 0
+    bursts = 0
+    status = STATUS_OK
+    while unsorted_pairs > 0 and attempts < max_attempts and swaps < max_swaps and status == STATUS_OK:
+        bursts += 1
+        rng_before = state
+        state, position = rng_rand_below(state, n)
+        c = codes[position]
+        step = 0
+        burst_swaps = 0
+        cut = False
+        while True:
+            if record_history and attempts >= hist_int.shape[0]:
+                status = STATUS_HISTORY_FULL
+                break
+            if step > 0:
+                rng_before = state
+            attempts += 1
+            step += 1
+            side = 0
+            if rules[position] == BUBBLE:
+                state, bit = rng_rand_bit(state)
+                side = 1 if bit == 1 else -1
+            before = position
+            initiator = ids[position]
+            value = values[position]
+            action, reason, target, partner, p_before, p_after = _attempt_variant(
+                ids, values, rules, codes, pointers, position, side, swap_equal
+            )
+            swapped = action == SWAP
+            if swapped:
+                if swaps >= swap_buf.shape[0]:
+                    status = STATUS_SNAPSHOTS_FULL
+                    break
+                swap_buf[swaps, 0] = min(position, target)
+                swap_buf[swaps, 1] = max(position, target)
+                swaps += 1
+                burst_swaps += 1
+                if values[position] == value:
+                    equal_swaps[c] += 1
+                for k in (position - 1, position, target - 1, target):
+                    if 0 <= k < n - 1:
+                        now = values[k] > values[k + 1]
+                        if now != bad[k]:
+                            unsorted_pairs += 1 if now else -1
+                            bad[k] = now
+                position = target
+            if record_history:
+                row = attempts - 1
+                hist_rng[row, 0] = rng_before
+                hist_rng[row, 1] = state
+                hist_int[row, 0] = bursts
+                hist_int[row, 1] = step
+                hist_int[row, 2] = before
+                hist_int[row, 3] = side
+                hist_int[row, 4] = action
+                hist_int[row, 5] = reason
+                hist_int[row, 6] = initiator
+                hist_int[row, 7] = target
+                hist_int[row, 8] = partner
+                hist_int[row, 9] = p_before
+                hist_int[row, 10] = p_after
+                hist_int[row, 11] = swaps
+                hist_ids[row, :] = ids
+            if unsorted_pairs == 0 or attempts >= max_attempts or swaps >= max_swaps:
+                break
+            if not _can_act(values, rules, pointers, position, swapped):
+                break
+            if step >= burst_limit:
+                cut = True
+                break
+        stats[c, 0] += 1
+        if burst_swaps > 0:
+            stats[c, 1] += 1
+        stats[c, 2] += step
+        if step > stats[c, 3]:
+            stats[c, 3] = step
+        stats[c, 4] += burst_swaps
+        if burst_swaps > stats[c, 5]:
+            stats[c, 5] = burst_swaps
+        if cut:
+            stats[c, 6] += 1
+        swap_hist[c, min(burst_swaps, n)] += 1
+
+    return attempts, swaps, unsorted_pairs, state, status
+
+
+def run_variant_fast(
+    cells: list[Cell],
+    rng_state: int,
+    *,
+    burst_limit: int = 1,
+    selection_swap_equal: bool = False,
+    max_swaps: int | None = None,
+    seed: int | None = None,
+    max_attempts: int = DEFAULT_MAX_ATTEMPTS,
+    record_snapshots: bool = False,
+    record_history: bool = False,
+    history_capacity: int = DEFAULT_HISTORY_CAPACITY,
+) -> VariantRun:
+    """Как ``run_variant``, но цикл — в Numba (очередь ``cells`` не меняется)."""
+    check_queue(cells)
+    check_rng_state(rng_state)
+    check_non_negative("лимит попыток", max_attempts)
+    check_non_negative("ёмкость истории", history_capacity)
+    check_burst_limit(burst_limit)
+    if not isinstance(selection_swap_equal, bool):
+        raise ValueError("selection_swap_equal должно быть bool")
+    capacity = _swap_capacity(cells, selection_swap_equal, max_swaps)
+    limit = NO_SWAP_LIMIT if max_swaps is None else max_swaps
+    label_order = tuple(sorted({c.label for c in cells}))
+    code = {label: i for i, label in enumerate(label_order)}
+
+    n = len(cells)
+    start = tuple(replace(c) for c in cells)
+    ids = np.array([c.cell_id for c in cells], dtype=np.int64)
+    values = np.array([c.value for c in cells], dtype=np.int64)
+    rules = np.array([RULE_CODES[c.rule] for c in cells], dtype=np.int64)
+    codes = np.array([code[c.label] for c in cells], dtype=np.int64)
+    pointers = np.array([-1 if c.pointer is None else c.pointer for c in cells], dtype=np.int64)
+
+    swap_buf = np.zeros((capacity, 2), dtype=np.int64)
+    stats = np.zeros((len(label_order), len(BS_FIELDS)), dtype=np.int64)
+    swap_hist = np.zeros((len(label_order), n + 1), dtype=np.int64)
+    equal_swaps = np.zeros(len(label_order), dtype=np.int64)
+    hist_rows = min(max_attempts, history_capacity) if record_history else 0
+    hist_int = np.zeros((hist_rows, BH_COLUMNS), dtype=np.int64)
+    hist_rng = np.zeros((hist_rows, 2), dtype=np.uint64)
+    hist_ids = np.zeros((hist_rows, n), dtype=np.int64)
+
+    attempts, swaps, unsorted_pairs, state, status = _run_variant(
+        ids, values, rules, codes, pointers, np.uint64(rng_state), max_attempts, burst_limit,
+        selection_swap_equal, limit, swap_buf, stats, swap_hist, equal_swaps,
+        record_history, hist_int, hist_rng, hist_ids,
+    )
+    if status == STATUS_SNAPSHOTS_FULL:
+        raise RuntimeError("обменов больше, чем вмещает буфер: нарушено свойство движка")
+    if status == STATUS_HISTORY_FULL:
+        raise RuntimeError(f"история не поместилась в {hist_rows} попыток; увеличьте history_capacity")
+
+    by_id = {c.cell_id: c for c in cells}
+    final = []
+    for k in range(n):
+        base = by_id[int(ids[k])]
+        pointer = int(pointers[k])
+        final.append(replace(base, pointer=None if pointer == -1 else pointer))
+    a, s = int(attempts), int(swaps)
+    swap_positions = swap_buf[:s].copy()
+    result = RunResult(
+        seed=seed, start=start, rng_start=int(rng_state), final=final, rng_final=int(state),
+        attempts=a, swaps=s, stop=Stop.SORTED if unsorted_pairs == 0 else Stop.ATTEMPT_LIMIT,
+        max_attempts=max_attempts,
+        snapshots=_snapshots_from([c.cell_id for c in start], swap_positions) if record_snapshots else None,
+        history=None,
+    )
+    history = _decode_bursts(hist_int[:a], hist_rng[:a], hist_ids[:a]) if record_history else None
+    return VariantRun(result, _stop_reason(int(unsorted_pairs), s, limit), swap_positions, history,
+                      stats, swap_hist, equal_swaps, label_order)
+
+
+def tie_break_values(cells: Sequence[Cell], rng: SplitMix64) -> list[int]:
+    """Фиксированное разрешение ничьих: ключ = K·value + ранг (K — наибольшее число копий).
+
+    Копиям каждого значения (по возрастанию значения; копии — слева направо в очереди)
+    раздаются ранги 0..k−1, перемешанные ``rng.shuffle``. Ключи уникальны, ``key // K`` —
+    исходное значение.
+    """
+    by_value: dict[int, list[int]] = {}
+    for position, cell in enumerate(cells):
+        by_value.setdefault(cell.value, []).append(position)
+    k_max = max(len(p) for p in by_value.values())
+    keys = [0] * len(cells)
+    for value in sorted(by_value):
+        positions = by_value[value]
+        ranks = list(range(len(positions)))
+        rng.shuffle(ranks)
+        for position, rank in zip(positions, ranks):
+            keys[position] = k_max * value + rank
+    return keys
+
+
+def run_seed_variant(
+    seed: int,
+    values: Sequence[int],
+    label_counts: Mapping[int, int],
+    rules: Mapping[int, Rule],
+    *,
+    burst_limit: int = 1,
+    selection_swap_equal: bool = False,
+    max_swaps: int | None = None,
+    tie_break_seed: int | None = None,
+    fast: bool = True,
+    max_attempts: int = DEFAULT_MAX_ATTEMPTS,
+    record_snapshots: bool = False,
+    record_history: bool = False,
+    history_capacity: int = DEFAULT_HISTORY_CAPACITY,
+) -> VariantRun:
+    """Раскладка как у ``engine.run_seed``; при ``tie_break_seed`` значения заменяются ключами
+    ``tie_break_values`` (их ГСЧ — отдельный ``SplitMix64(tie_break_seed)``, поток прогона
+    не трогается: старт по значениям // K и по меткам тот же, что без разрешения ничьих)."""
+    check_seed(seed)
+    check_burst_limit(burst_limit)
+    rng = SplitMix64(seed)
+    cells = layout(rng, values, label_counts, rules)
+    if tie_break_seed is not None:
+        check_seed(tie_break_seed)
+        keys = tie_break_values(cells, SplitMix64(tie_break_seed))
+        cells = [replace(c, value=key) for c, key in zip(cells, keys)]
+    kwargs = dict(burst_limit=burst_limit, selection_swap_equal=selection_swap_equal,
+                  max_swaps=max_swaps, seed=seed, max_attempts=max_attempts,
+                  record_snapshots=record_snapshots, record_history=record_history)
+    if fast:
+        return run_variant_fast(cells, rng.state, history_capacity=history_capacity, **kwargs)
+    return run_variant(cells, rng, **kwargs)
+
+
+# ---------------------------------------------------------------------------
+# Лёгкие траектории и кадры по позициям обменов
+# ---------------------------------------------------------------------------
+
+
+def light_trajectory(run: VariantRun) -> "Trajectory":
+    """Траектория без кадров: ``frames`` — только старт (1 × N), всё остальное по обменам.
+
+    Профили, эпизоды соседства и перекрашивание работают по позициям обменов; кадры
+    нужны только ``frame_labels`` — их даёт ``frames_at`` прокруткой обменов. Вызов
+    ``frame_labels(k)`` при k > 0 у такой траектории падает с IndexError.
+    """
+    from src.aggregation import Trajectory
+
+    start = run.result.start
+    n = len(start)
+    frames = np.arange(n, dtype=np.int64).reshape(1, n)
+    frames.setflags(write=False)
+    pairs = tuple((int(a), int(b)) for a, b in run.swap_positions.tolist())
+    return Trajectory(tuple(c.cell_id for c in start), tuple(c.label for c in start), frames, pairs)
+
+
+@njit(cache=True)
+def _frames_at(n, swaps, ks, out):
+    order = np.arange(n)
+    k = 0
+    j = 0
+    while j < ks.shape[0] and ks[j] == 0:
+        out[j, :] = order
+        j += 1
+    while j < ks.shape[0]:
+        a, b = swaps[k, 0], swaps[k, 1]
+        order[a], order[b] = order[b], order[a]
+        k += 1
+        while j < ks.shape[0] and ks[j] == k:
+            out[j, :] = order
+            j += 1
+
+
+def frames_at(n: int, swap_positions: np.ndarray, ks: Sequence[int]) -> np.ndarray:
+    """Кадры (внутренние номера клеток по позициям) в моменты ``ks`` (0..S, любые, с повторами)."""
+    ks_arr = np.asarray(ks, dtype=np.int64)
+    s = swap_positions.shape[0]
+    if ks_arr.size and (ks_arr.min() < 0 or ks_arr.max() > s):
+        raise ValueError(f"кадр вне 0..{s}")
+    order = np.argsort(ks_arr, kind="stable")
+    out_sorted = np.zeros((ks_arr.size, n), dtype=np.int64)
+    _frames_at(n, np.asarray(swap_positions, dtype=np.int64).reshape(-1, 2), ks_arr[order], out_sorted)
+    out = np.empty_like(out_sorted)
+    out[order] = out_sorted
+    return out
+
+
+def first_sorted_frame(values: Sequence[int], swap_positions: np.ndarray) -> int | None:
+    """Первый кадр, на котором ``values`` (по стартовым позициям) упорядочены по неубыванию."""
+    vals = list(values)
+    n = len(vals)
+    bad = [vals[i] > vals[i + 1] for i in range(n - 1)]
+    unsorted_pairs = sum(bad)
+    if unsorted_pairs == 0:
+        return 0
+    for k, (a, b) in enumerate(swap_positions.tolist(), start=1):
+        vals[a], vals[b] = vals[b], vals[a]
+        for p in {a - 1, a, b - 1, b}:
+            if 0 <= p < n - 1:
+                now = vals[p] > vals[p + 1]
+                unsorted_pairs += now - bad[p]
+                bad[p] = now
+        if unsorted_pairs == 0:
+            return k
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Диагностика блоков равных значений
+# ---------------------------------------------------------------------------
+
+
+def block_index(values: Sequence[int]) -> np.ndarray:
+    """Номер блока позиции — ранг её значения среди различных значений (0, 1, ...)."""
+    vals = np.asarray(values, dtype=np.int64)
+    return np.searchsorted(np.unique(vals), vals).astype(np.int64)
+
+
+@dataclass(frozen=True)
+class BlockPairs:
+    """Совпадающие соседние пары внутри блоков равных значений и на границах между ними."""
+
+    inside_pairs: int
+    inside_match: int
+    boundary_pairs: int
+    boundary_match: int
+    inside_expected: float  # ожидание совпадений внутри при перемешивании внутри блоков
+
+    @property
+    def inside_share(self) -> float:
+        return self.inside_match / self.inside_pairs if self.inside_pairs else float("nan")
+
+    @property
+    def boundary_share(self) -> float:
+        return self.boundary_match / self.boundary_pairs if self.boundary_pairs else float("nan")
+
+
+def block_pairs(codes: Sequence[int], values: Sequence[int]) -> BlockPairs:
+    """Пара (p, p+1) — «внутри», если значения равны, иначе «граница».
+
+    ``inside_expected`` = Σ по блокам Σ по меткам k(k − 1) / B: ожидаемое число совпадающих
+    соседних пар внутри блоков, если перемешать метки внутри каждого блока (блок — участок
+    подряд идущих равных значений длины B с k клетками метки).
+    """
+    c = np.asarray(codes, dtype=np.int64)
+    v = np.asarray(values, dtype=np.int64)
+    same_value = v[:-1] == v[1:]
+    match = c[:-1] == c[1:]
+    expected = 0.0
+    start = 0
+    n = len(v)
+    for p in range(1, n + 1):
+        if p == n or v[p] != v[start]:
+            size = p - start
+            if size > 1:
+                counts = np.bincount(c[start:p])
+                expected += float((counts * (counts - 1)).sum()) / size
+            start = p
+    return BlockPairs(int(same_value.sum()), int((match & same_value).sum()),
+                      int((~same_value).sum()), int((match & ~same_value).sum()), expected)
+
+
+def block_position_profile(codes: Sequence[int], values: Sequence[int], n_labels: int) -> np.ndarray:
+    """B × n_labels: сколько клеток каждой метки стоит на j-м месте блока (j = 0..B−1 слева).
+
+    Значения должны быть упорядочены, а блоки — одной длины B.
+    """
+    c = np.asarray(codes, dtype=np.int64)
+    v = np.asarray(values, dtype=np.int64)
+    if np.any(v[:-1] > v[1:]):
+        raise ValueError("значения не упорядочены")
+    _, sizes = np.unique(v, return_counts=True)
+    if len(set(sizes.tolist())) != 1:
+        raise ValueError("блоки разной длины")
+    b = int(sizes[0])
+    out = np.zeros((b, n_labels), dtype=np.int64)
+    for p in range(len(v)):
+        out[p % b, c[p]] += 1
+    return out
+
+
+@dataclass(frozen=True)
+class BlockEntry:
+    """Вход клеток в свой итоговый блок (по внутренним номерам — стартовым позициям).
+
+    ``first[i]`` — первый кадр, на котором клетка i стоит в своём блоке (0, если стартовала
+    в нём; −1, если не была ни разу); ``last[i]`` — кадр последнего входа, после которого
+    она до конца прогона не выходила (−1, если на последнем кадре она вне блока);
+    ``exits[i]`` — сколько раз клетка выходила из блока.
+    """
+
+    first: np.ndarray
+    last: np.ndarray
+    exits: np.ndarray
+
+
+def block_entry(values: Sequence[int], swap_positions: np.ndarray) -> BlockEntry:
+    """Итоговый блок клетки со значением v — позиции [#значений < v, #значений <= v)."""
+    vals = np.asarray(values, dtype=np.int64)
+    n = len(vals)
+    sorted_vals = np.sort(vals)
+    lo = np.searchsorted(sorted_vals, vals, side="left")
+    hi = np.searchsorted(sorted_vals, vals, side="right")
+    pos = np.arange(n)
+    cell_at = np.arange(n)
+    inside = (lo <= pos) & (pos < hi)
+    first = np.where(inside, 0, -1).astype(np.int64)
+    last = np.where(inside, 0, -1).astype(np.int64)
+    exits = np.zeros(n, dtype=np.int64)
+    for k, (a, b) in enumerate(swap_positions.tolist(), start=1):
+        i, j = cell_at[a], cell_at[b]
+        cell_at[a], cell_at[b] = j, i
+        pos[i], pos[j] = b, a
+        for cell in (i, j):
+            now = bool(lo[cell] <= pos[cell] < hi[cell])
+            if now and not inside[cell]:
+                if first[cell] < 0:
+                    first[cell] = k
+                last[cell] = k
+            elif inside[cell] and not now:
+                exits[cell] += 1
+                last[cell] = -1
+            inside[cell] = now
+    return BlockEntry(first, last, exits)
+
+
+@njit(cache=True)
+def _value_changes(values, swaps):
+    last = 0
+    for k in range(swaps.shape[0]):
+        a, b = swaps[k, 0], swaps[k, 1]
+        if values[a] != values[b]:
+            last = k + 1
+        values[a], values[b] = values[b], values[a]
+    return last
+
+
+def value_changes(values: Sequence[int], swap_positions: np.ndarray) -> tuple[int, np.ndarray]:
+    """(номер последнего обмена неравных значений — 0, если таких не было; значения по
+    позициям после всех обменов). После этого кадра последовательность значений не менялась."""
+    vals = np.array(values, dtype=np.int64)
+    last = _value_changes(vals, np.asarray(swap_positions, dtype=np.int64).reshape(-1, 2))
+    return int(last), vals
