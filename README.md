@@ -48,7 +48,14 @@ Work in progress: no experiment results yet. Done so far: the rules of the three
 │   ├── engine_fast.py         # Fast Numba twin of the engine: same rules, random numbers and stop
 │   ├── aggregation.py         # Clustering rulers, same-color runs, 101-point run profile, neighbour episodes
 │   ├── aggregation_fast.py    # Numba kernels: incremental pass over all frames and the recoloring loop
-│   └── stats.py               # Recoloring control, three peak indicators, paired bootstrap
+│   ├── stats.py               # Recoloring control, three peak indicators, paired bootstrap
+│   └── variants.py            # Stage 5 modes: per-label activity, movement counter, stratified shuffling
+│
+├── experiments/
+│   ├── stage4_baseline.py     # Stage 4: pure rules, mixes, same-rule controls, bootstrap and recoloring
+│   └── stage5_mobility.py     # Stage 5, part 1: fast vs slow bubble and the spatial "x-ray" of the mixes
+│
+├── results/                   # JSON output of the full experiment runs (seeds and versions inside)
 │
 └── tests/
     ├── test_cells.py          # Algotype rules: hand-checked moves and the Selection pointer invariant
@@ -56,7 +63,10 @@ Work in progress: no experiment results yet. Done so far: the rules of the three
     ├── test_parity.py         # Python vs Numba: bit-exact RNG and attempt-by-attempt equality of runs
     ├── test_aggregation.py    # Rulers on hand-made examples, exact random levels, runs, grid, episodes
     ├── test_aggregation_fast.py # Numba kernels vs naive Python: shuffle, frame counts, recoloring
-    └── test_stats.py          # Recoloring, peaks, bootstrap, and a small Numba run through the pipeline
+    ├── test_stats.py          # Recoloring, peaks, bootstrap, and a small Numba run through the pipeline
+    ├── test_variants.py       # Activity mode vs the base engine, Python vs Numba, movement counter, strata
+    ├── test_stage4.py         # Stage 4 experiment: X|X equals pure X, smoke run, independent recount
+    └── test_stage5_mobility.py # Stage 5 experiment: smoke run, link to the base engine, recount of zones
 ```
 
 The RNG and the rulers are carried over from the previous project without changes to their logic; the Numba RNG functions now have explicit signatures with an unsigned 64-bit state, so a state handed back from Python as a plain integer can no longer be compiled as a signed one.
@@ -69,6 +79,10 @@ The Numba twin (`src/engine_fast.py`) shares the start preparation with the refe
 
 The measuring tools (`src/aggregation.py`, `src/stats.py`) work for any number of labels. Three clustering rulers are computed side by side, each with its exact random level for any composition: the main one is the share of same-label neighbour pairs out of N − 1 (Figure 8C of the paper); the authors' code divides the same count by N; the literal reading of the Methods counts the cells whose existing neighbours all share their label. The first two differ only in the denominator, so they are not two independent confirmations. Same-color runs (continuous stretches of one label) give the full length distribution, overall and per label; the number of same-label pairs always equals N minus the number of runs. A run is profiled on 101 points of the way by swaps: our grid includes the start, while the authors' grid reproduces their snapshot formula as is, float rounding included. Neighbour episodes record how long each pair of children stays side by side; two neighbours swapping with each other do not break their episode. The recoloring control keeps the recorded moves and randomly redeals the same set of labels to the children at the start; R recolored series are summarized in one pass for all three rulers and for nine neighbour-duration indicators, each with the literal share k / R of recolored series not below the real one and the permutation p-value (k + 1) / (R + 1). The pass over all frames is incremental (only the pairs and cells touched by a swap are updated), and the recoloring loop runs in Numba with the bit-exact SplitMix64 twin and the same order of random draws, so it matches the naive Python reference exactly. A series is summarized by three peak indicators (the peak of the mean curve is the main one); the paired bootstrap resamples whole runs and searches both peaks again in every repeat. All randomness comes from SplitMix64 with an explicit seed; every shortcut (NumPy or Numba) is checked against a naive Python reference.
 
+The stage 5 modes live in a separate module (`src/variants.py`), so the checked modules of stages 2–4 stay untouched. Each label gets an integer activity from 1 to 100 %: a cell of a label below 100 % draws one extra number and skips the attempt with the complementary probability; at 100 % no extra number is drawn, so a run with every label at 100 % is bit-for-bit the run of the base engine. A movement counter splits the run into quarters by completed swaps and counts, per label, attempts, swaps started, moves caused by others, blocked Insertion attempts, Selection pointer steps, and the length and signed direction of moves. Stratified shuffling redeals labels only inside strata (cells already in place vs the rest, the sorted left prefix vs the tail, ten position zones), keeping the exact number of each label in each stratum. Each mode has a Python reference and a Numba twin checked attempt by attempt.
+
+The experiment scripts write one JSON file each to `results/` and are run as `python -m experiments.<name> --out results/<name>.json`; `stage5_mobility` also prints a compact summary, or rebuilds it from a finished file with `--summary`. Both run in about 3–4 minutes on 100 seeds per composition.
+
 ```bash
 # Set up a virtual environment (Python 3.12+)
 python3 -m venv .venv
@@ -76,6 +90,9 @@ python3 -m venv .venv
 
 # Run the tests
 .venv/bin/python -m pytest -v
+
+# Run a full experiment (a few minutes)
+.venv/bin/python -m experiments.stage5_mobility --out results/stage5_mobility.json
 ```
 
 > **About the authors' original code:** all modules in this repository are being written from scratch. The authors' official repository ([`Zhangtaining/cell_research`](https://github.com/Zhangtaining/cell_research)) is used for comparison only and is not included in this project for licensing reasons.
