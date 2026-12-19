@@ -13,6 +13,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import numba
 import numpy as np
 import pytest
@@ -29,7 +31,7 @@ from src.engine_fast import (
     run_seed_fast,
     to_arrays,
 )
-from src.rng import MASK64, SplitMix64
+from src.rng import GOLDEN_GAMMA, MASK64, SplitMix64
 from src.rng_fast import rng_next_u64, rng_rand_below, rng_rand_bit
 
 B, I, S = Rule.BUBBLE, Rule.INSERTION, Rule.SELECTION
@@ -102,16 +104,71 @@ def test_rand_below_bounds_one_and_two() -> None:
         assert (int(state), int(got)) == (py2.state, coin)
 
 
-def test_state_must_be_passed_as_uint64() -> None:
-    # Ловушка: Numba возвращает состояние обычным int. Если передать его обратно как есть,
-    # для значений меньше 2**63 Numba выберет знаковый int64, и сложение с GOLDEN_GAMMA даст
-    # другое число. Поэтому ядра всегда получают np.uint64; здесь фиксируем, что так и надо.
-    py = SplitMix64(1)
-    state = np.uint64(1)
-    for _ in range(3):  # третий вызов идёт из состояния меньше 2**63 и при int64 расходится
-        py.next_u64()
-        state, _ = rng_next_u64(np.uint64(state))
-    assert int(state) == py.state
+# Регрессия: Numba возвращает состояние обычным int, и раньше при передаче его обратно как
+# есть числа меньше 2**63 компилировались как знаковые int64 — генератор расходился с эталоном.
+# Теперь у функций генератора явные сигнатуры uint64; состояние передаётся без np.uint64.
+
+TOP_SEEDS = [0, 1, 2**63 - 1, 2**63, 2**64 - 1, 2**64 - GOLDEN_GAMMA, 0x0123456789ABCDEF]
+
+
+@pytest.mark.parametrize("seed", TOP_SEEDS)
+def test_plain_int_state_chain_next_u64(seed: int) -> None:
+    py = SplitMix64(seed)
+    state = seed  # обычный int, без np.uint64
+    crossings = wraps = 0
+    for call in range(2000):
+        before = state
+        value = py.next_u64()
+        state, fast_value = rng_next_u64(state)
+        assert type(state) is int
+        assert (state, fast_value) == (py.state, value), (seed, call)
+        crossings += (before < 2**63) != (state < 2**63)
+        wraps += state < before
+    assert crossings > 0 and wraps > 0  # были переходы через 2**63 и переполнения 2**64
+
+
+@pytest.mark.parametrize("seed", TOP_SEEDS)
+def test_plain_int_state_chain_coin_and_index(seed: int) -> None:
+    py = SplitMix64(seed)
+    state = seed
+    for call in range(3000):
+        if call % 2:
+            expected = py.rand_bit()
+            state, got = rng_rand_bit(state)
+        else:
+            upper = (1, 2, 5, 100, 2**63 - 1)[call % 5]
+            expected = py.rand_below(upper)
+            state, got = rng_rand_below(state, upper)
+        assert (state, got) == (py.state, expected), (seed, call)
+
+
+def test_transitions_across_2_63_and_overflow_of_2_64() -> None:
+    cases = {
+        "снизу вверх через 2**63 без переполнения": 1,
+        "сверху вниз через переполнение 2**64": 2**63,
+        "ровно 2**63 − 1": 2**63 - 1,
+        "переполнение ровно в 0": 2**64 - GOLDEN_GAMMA,
+        "верхнее значение 2**64 − 1": 2**64 - 1,
+    }
+    for name, seed in cases.items():
+        py = SplitMix64(seed)
+        value = py.next_u64()
+        state, fast_value = rng_next_u64(seed)
+        assert (state, fast_value) == (py.state, value), name
+    assert rng_next_u64(2**64 - GOLDEN_GAMMA)[0] == 0
+    assert rng_next_u64(1)[0] >= 2**63
+    assert rng_next_u64(2**63)[0] < 2**63
+
+
+def test_rng_functions_have_only_unsigned_state_signatures() -> None:
+    for function in (rng_next_u64, rng_rand_below, rng_rand_bit):
+        assert len(function.signatures) == 1, function
+        assert function.signatures[0][0] == numba.types.uint64, function
+    assert rng_rand_below.signatures[0][1] == numba.types.int64
+    # Недопустимое состояние не превращается молча в другое число.
+    for bad in (-1, 2**64):
+        with pytest.raises(OverflowError):
+            rng_next_u64(bad)
 
 
 def test_unsigned_wraparound_at_top_seed() -> None:
@@ -378,10 +435,92 @@ def test_numba_compilation_is_enabled() -> None:
     q = to_arrays(make("3Б 2В 1С"))
     engine_fast._step(q.ids, q.values, q.rules, q.labels, q.pointers, np.uint64(1))
     assert engine_fast._step.signatures
-    # Состояние ГСЧ во всех скомпилированных версиях — беззнаковое.
-    for kernel in (engine_fast._run, engine_fast._step):
+    # Состояние ГСЧ во всех скомпилированных версиях — беззнаковое, именно на месте state.
+    state_position = {engine_fast._run: 5, engine_fast._step: 5}
+    for kernel, position in state_position.items():
+        names = kernel.py_func.__code__.co_varnames
+        assert names[position] == "state", kernel
         for signature in kernel.signatures:
-            assert numba.types.uint64 in signature
+            assert signature[position] == numba.types.uint64, (kernel, signature)
+
+
+# ---------------------------------------------------------------------------
+# Ёмкость подробной истории и защита прямого входа
+# ---------------------------------------------------------------------------
+
+
+def _mix_start():
+    counts, rules = COMPOSITIONS["все три"]
+    rng = SplitMix64(3)
+    return layout(rng, list(range(9)), counts, rules), rng.state, counts, rules
+
+
+def test_history_capacity_default_and_exact_fill() -> None:
+    assert engine_fast.DEFAULT_HISTORY_CAPACITY == 20_000
+    cells, state, counts, rules = _mix_start()
+    reference = run_seed(3, list(range(9)), counts, rules, record_history=True)
+    k = reference.attempts
+    assert reference.stop is Stop.SORTED and k > 2
+    # Ёмкость ровно на все попытки: история заполнена полностью, прогон тот же.
+    fast, trace = run_fast_traced(cells, state, seed=3, record_history=True, history_capacity=k)
+    assert fast == reference and trace is not None and trace.ints.shape[0] == k
+
+
+def test_history_capacity_overflow_is_an_error() -> None:
+    cells, state, counts, rules = _mix_start()
+    k = run_seed(3, list(range(9)), counts, rules).attempts
+    with pytest.raises(RuntimeError):
+        run_fast_traced(cells, state, record_history=True, history_capacity=k - 1)
+    # Если лимит попыток не больше ёмкости, переполнения нет: прогон просто упирается в лимит.
+    fast, trace = run_fast_traced(
+        cells, state, record_history=True, max_attempts=k - 1, history_capacity=k - 1
+    )
+    assert fast.stop is Stop.ATTEMPT_LIMIT and trace is not None and trace.ints.shape[0] == k - 1
+
+
+def test_history_capacity_does_not_limit_run_without_history() -> None:
+    cells, state, counts, rules = _mix_start()
+    reference = run_seed(3, list(range(9)), counts, rules)
+    for capacity in (0, 1):
+        fast, trace = run_fast_traced(cells, state, seed=3, history_capacity=capacity)
+        assert trace is None and fast == reference and fast.attempts > capacity
+
+
+def test_history_capacity_is_checked() -> None:
+    cells, state, _, _ = _mix_start()
+    for bad in (-1, 1.5, True, None):
+        with pytest.raises(ValueError):
+            run_fast_traced(cells, state, history_capacity=bad)  # type: ignore[arg-type]
+
+
+def test_direct_fast_entry_is_protected() -> None:
+    cells, state, _, _ = _mix_start()
+    # Некорректная очередь.
+    with pytest.raises(ValueError):
+        run_fast_traced(make("1С 5Б", pointers={0: 1}), 1)
+    with pytest.raises(ValueError):
+        run_fast_traced([Cell(0, 1, B, 0), Cell(0, 2, B, 0)], 1)
+    with pytest.raises(ValueError):
+        run_fast_traced([], 1)
+    # Некорректное состояние ГСЧ (только целое Python от 0 до 2**64 − 1).
+    for bad in (-1, 2**64, True, 1.5, np.uint64(1), None):
+        with pytest.raises(ValueError):
+            run_fast_traced(cells, bad)  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        run_fast_traced(cells, state, max_attempts=-1)
+    # Крайние допустимые состояния принимаются и совпадают с эталоном.
+    for edge in (0, 2**64 - 1):
+        py = run([replace(c) for c in cells], SplitMix64(edge))  # копии: эталон двигает указатели
+        fast, _ = run_fast_traced(cells, edge)
+        assert fast == py
+
+
+def test_both_engines_use_the_shared_checks() -> None:
+    from src import checks, engine
+
+    assert engine.check_queue is checks.check_queue
+    assert engine_fast.check_queue is checks.check_queue
+    assert engine.check_seed is checks.check_seed is engine_fast.check_seed
 
 
 def test_reference_low_level_run_is_untouched() -> None:

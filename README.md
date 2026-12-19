@@ -40,9 +40,10 @@ Work in progress: no experiment results yet. Done so far: the rules of the three
 │
 ├── src/
 │   ├── rng.py                 # Deterministic 64-bit SplitMix64 RNG
-│   ├── rng_fast.py            # Bit-exact RNG twin for Numba kernels (@njit)
+│   ├── rng_fast.py            # Bit-exact RNG twin for Numba kernels (@njit, explicit uint64 state)
 │   ├── metrics.py             # Disorder rulers: adjacent-neighbor, inversions, Spearman
 │   ├── cells.py               # Algotype rules: one move of one cell (Bubble, Insertion, Selection)
+│   ├── checks.py              # Input checks shared by both engines (queue, seed, RNG state, limits)
 │   ├── engine.py              # Reference Python engine: a whole run from a seed or an explicit queue
 │   └── engine_fast.py         # Fast Numba twin of the engine: same rules, random numbers and stop
 │
@@ -52,7 +53,13 @@ Work in progress: no experiment results yet. Done so far: the rules of the three
     └── test_parity.py         # Python vs Numba: bit-exact RNG and attempt-by-attempt equality of runs
 ```
 
-The RNG and the rulers are carried over from the previous project without changes to their logic. The algotype rules follow the behavior of the authors' code as is, without fixes (ascending order, no frozen cells for now); a cell's color label is stored separately from its rule and never affects its decisions. The tests also check, by exhaustively enumerating every reachable state of small arrays, that a Selection cell's pointer never ends up to the right of the cell. The engine picks one cell uniformly at random and gives it one attempt; this models the order of moves but does not reproduce the authors' threads. Every run is restored from its seed together with the same experiment parameters: the values, the composition (how many cells carry each label), the rule of each label and the attempt limit. The same seed and composition give the same start for the experiment and its same-rule control, and the use of random numbers is fixed (see the docstring of `src/engine.py`). Attempts and swaps are counted separately; the start is kept apart from the snapshots taken after each swap; a detailed per-attempt history is recorded only on request. The Numba twin (`src/engine_fast.py`) shares the start preparation with the reference and runs the attempt loop on its own; the tests compare every attempt of both versions — the chosen cell, side or target, action, order of cells, values, rules, labels, pointers, RNG state and both counters — and then the stop reason, the snapshots and the final array, with and without the detailed history. The burst mode and the clustering metric are not written yet.
+The RNG and the rulers are carried over from the previous project without changes to their logic; the Numba RNG functions now have explicit signatures with an unsigned 64-bit state, so a state handed back from Python as a plain integer can no longer be compiled as a signed one.
+
+The algotype rules follow the behavior of the authors' code as is, without fixes (ascending order, no frozen cells for now); a cell's color label is stored separately from its rule and never affects its decisions. The tests also check, by exhaustively enumerating every reachable state of small arrays, that a Selection cell's pointer never ends up to the right of the cell.
+
+The engine picks one cell uniformly at random and gives it one attempt; this models the order of moves but does not reproduce the authors' threads. Every run is restored from its seed together with the same experiment parameters: the values, the composition (how many cells carry each label), the rule of each label and the attempt limit. The same seed and composition give the same start for the experiment and its same-rule control, and the use of random numbers is fixed (see the docstring of `src/engine.py`). Attempts and swaps are counted separately; the start is kept apart from the snapshots taken after each swap; a detailed per-attempt history is recorded only on request.
+
+The Numba twin (`src/engine_fast.py`) shares the start preparation with the reference and runs the attempt loop on its own; the tests compare every attempt of both versions — the chosen cell, side or target, action, order of cells, values, rules, labels, pointers, RNG state and both counters — and then the stop reason, the snapshots and the final array, with and without the detailed history. The burst mode and the clustering metric are not written yet.
 
 ```bash
 # Set up a virtual environment (Python 3.12+)

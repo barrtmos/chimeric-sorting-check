@@ -418,6 +418,15 @@ def test_seed_input_is_checked() -> None:
     assert run_seed(1, [2, 1], {0: 2, 1: 0}, {0: B}).stop is Stop.SORTED
 
 
+def test_low_level_run_checks_the_queue_too() -> None:
+    with pytest.raises(ValueError):
+        run(make("1С 5Б", pointers={0: 1}), SplitMix64(1))
+    with pytest.raises(ValueError):
+        run([Cell(0, 1, B, 0), Cell(0, 2, B, 0)], SplitMix64(1))
+    with pytest.raises(ValueError):
+        run(make("2Б 1Б"), SplitMix64(1), max_attempts=-1)
+
+
 def test_run_accepts_prepared_queue_and_generator() -> None:
     # Низкоуровневый вход: очередь и генератор переданы явно, как при старте по seed.
     rng = SplitMix64(4)

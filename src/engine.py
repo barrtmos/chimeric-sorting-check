@@ -34,7 +34,8 @@ from dataclasses import dataclass, replace
 from enum import Enum
 
 from src.cells import LEFT, RIGHT, Action, Attempt, Cell, Rule, attempt
-from src.rng import MASK64, SplitMix64
+from src.checks import check_int, check_non_negative, check_queue, check_seed
+from src.rng import SplitMix64
 
 DEFAULT_MAX_ATTEMPTS = 10_000_000
 """Лимит попыток по умолчанию (предложение из задания 01; для N = 100 с большим запасом)."""
@@ -88,61 +89,6 @@ class RunResult:
 # ---------------------------------------------------------------------------
 
 
-def _check_seed(seed: int) -> None:
-    if isinstance(seed, bool) or not isinstance(seed, int) or not 0 <= seed <= MASK64:
-        raise ValueError(f"seed должен быть целым от 0 до 2**64 - 1, получено {seed!r}")
-
-
-def _check_int(name: str, x: object) -> None:
-    if isinstance(x, bool) or not isinstance(x, int):
-        raise ValueError(f"{name} должно быть целым числом, получено {x!r}")
-
-
-def check_queue(cells: Sequence[Cell]) -> None:
-    """Проверка явной очереди: непустая, номера различны, поля корректны.
-
-    Для «выбора» проверяется инвариант корректного состояния: ``0 <= pointer <= позиция``,
-    и все значения левее указателя не больше значения клетки. Обычный прогон из такого
-    состояния его не нарушит (доказано в задании 02). Искусственные состояния для
-    исследования механики разбираются напрямую через ``cells.attempt()``.
-    """
-    if len(cells) == 0:
-        raise ValueError("очередь пуста")
-    seen: set[int] = set()
-    for cell in cells:
-        if not isinstance(cell, Cell):
-            raise ValueError(f"в очереди не клетка: {cell!r}")
-        _check_int("номер клетки", cell.cell_id)
-        _check_int("значение клетки", cell.value)
-        _check_int("метка клетки", cell.label)
-        if not isinstance(cell.rule, Rule):
-            raise ValueError(f"неизвестный алготип: {cell.rule!r}")
-        if cell.cell_id in seen:
-            raise ValueError(f"номер клетки {cell.cell_id} повторяется")
-        seen.add(cell.cell_id)
-        if cell.rule is Rule.SELECTION:
-            _check_int("указатель", cell.pointer)
-            assert cell.pointer is not None
-            if cell.pointer < 0:
-                raise ValueError(f"указатель клетки {cell.cell_id} отрицательный")
-        elif cell.pointer is not None:
-            raise ValueError(f"у клетки {cell.cell_id} не «выбора» есть указатель")
-    for position, cell in enumerate(cells):
-        if cell.rule is not Rule.SELECTION:
-            continue
-        assert cell.pointer is not None
-        if cell.pointer > position:
-            raise ValueError(
-                f"указатель клетки {cell.cell_id} ({cell.pointer}) правее её позиции {position}"
-            )
-        for j in range(cell.pointer):
-            if cells[j].value > cell.value:
-                raise ValueError(
-                    f"левее указателя клетки {cell.cell_id} стоит большее значение "
-                    f"{cells[j].value} > {cell.value} (позиция {j})"
-                )
-
-
 def layout(
     rng: SplitMix64,
     values: Sequence[int],
@@ -153,12 +99,12 @@ def layout(
     if len(values) == 0:
         raise ValueError("список значений пуст")
     for v in values:
-        _check_int("значение", v)
+        check_int("значение", v)
     labels: list[int] = []
     for label in sorted(label_counts):
-        _check_int("метка", label)
+        check_int("метка", label)
         count = label_counts[label]
-        _check_int("число клеток с меткой", count)
+        check_int("число клеток с меткой", count)
         if count < 0:
             raise ValueError(f"отрицательное число клеток с меткой {label}")
         if count > 0:
@@ -196,10 +142,12 @@ def run(
     record_snapshots: bool = True,
     record_history: bool = False,
 ) -> RunResult:
-    """Цикл попыток над очередью ``cells`` (меняется на месте) с генератором ``rng``."""
-    _check_int("лимит попыток", max_attempts)
-    if max_attempts < 0:
-        raise ValueError("лимит попыток не может быть отрицательным")
+    """Цикл попыток над очередью ``cells`` (меняется на месте) с генератором ``rng``.
+
+    Очередь проверяется (``check_queue``), как и во всех остальных входах.
+    """
+    check_queue(cells)
+    check_non_negative("лимит попыток", max_attempts)
 
     n = len(cells)
     start = tuple(_copy(cells))
@@ -276,8 +224,8 @@ def run_queue(
     record_history: bool = False,
 ) -> RunResult:
     """Вход для разбора руками: явная очередь и seed ходов. Исходный список не меняется."""
-    _check_seed(seed)
-    check_queue(cells)
+    check_seed(seed)
+    check_queue(cells)  # до копирования: в копию не должно попасть некорректное
     return run(
         _copy(cells),
         SplitMix64(seed),
@@ -304,7 +252,7 @@ def run_seed(
     ``rules={0: Rule.BUBBLE, 1: Rule.SELECTION}``; контроль — те же ``values`` и
     ``label_counts`` с ``rules={0: Rule.BUBBLE, 1: Rule.BUBBLE}``.
     """
-    _check_seed(seed)
+    check_seed(seed)
     rng = SplitMix64(seed)
     cells = layout(rng, values, label_counts, rules)
     return run(

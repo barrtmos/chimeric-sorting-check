@@ -4,8 +4,8 @@
 попытку при одном seed; это проверяют тесты ``tests/test_parity.py``. Эталон не меняется
 ради совпадения: при расхождении ошибка ищется здесь.
 
-Где начинается сравнение. Подготовка старта общая и делается на Python: проверка входа
-(``check_queue``), раскладка по seed (``layout`` из ``src/engine.py``). Отдельно от эталона
+Где начинается сравнение. Подготовка старта общая и делается на Python: проверки входа
+(``src/checks.py``), раскладка по seed (``layout`` из ``src/engine.py``). Отдельно от эталона
 работает всё, что дальше: цикл попыток, выбор клетки, монетка пузырька, правила клеток,
 обмены, учёт беспорядка, остановка, снимки и подробная история. Цикл и пошаговая сверка
 используют одно и то же ядро шага ``_step``.
@@ -25,16 +25,8 @@ import numpy as np
 from numba import njit
 
 from src.cells import LEFT, RIGHT, Action, Attempt, Cell, Reason, Rule
-from src.engine import (
-    DEFAULT_MAX_ATTEMPTS,
-    RunResult,
-    Step,
-    Stop,
-    _check_int,
-    _check_seed,
-    check_queue,
-    layout,
-)
+from src.checks import check_non_negative, check_queue, check_rng_state, check_seed
+from src.engine import DEFAULT_MAX_ATTEMPTS, RunResult, Step, Stop, layout
 from src.metrics import inversions
 from src.rng import SplitMix64
 from src.rng_fast import rng_rand_below, rng_rand_bit
@@ -344,12 +336,15 @@ def run_fast_traced(
 ) -> tuple[RunResult, Trace | None]:
     """Быстрый прогон готовой очереди с генератором в состоянии ``rng_state``.
 
-    Возвращает итог в том же виде, что эталон, и (при ``record_history``) сырую историю ядра.
+    Прямой вход защищён так же, как остальные: очередь (``check_queue``), состояние ГСЧ,
+    лимит и ёмкость истории проверяются. Возвращает итог в том же виде, что эталон, и
+    (при ``record_history``) сырую историю ядра. Ёмкость истории ограничивает только
+    прогон с ``record_history=True``; без истории она не используется.
     """
-    _check_int("лимит попыток", max_attempts)
-    if max_attempts < 0:
-        raise ValueError("лимит попыток не может быть отрицательным")
-    _check_int("ёмкость истории", history_capacity)
+    check_queue(cells)
+    check_rng_state(rng_state)
+    check_non_negative("лимит попыток", max_attempts)
+    check_non_negative("ёмкость истории", history_capacity)
 
     n = len(cells)
     start = tuple(replace(c) for c in cells)
@@ -421,7 +416,7 @@ def run_queue_fast(
     history_capacity: int = DEFAULT_HISTORY_CAPACITY,
 ) -> RunResult:
     """Как ``engine.run_queue``, но цикл попыток — в Numba."""
-    _check_seed(seed)
+    check_seed(seed)
     check_queue(cells)
     result, _ = run_fast_traced(
         list(cells), SplitMix64(seed).state, seed=seed, max_attempts=max_attempts,
@@ -443,7 +438,7 @@ def run_seed_fast(
     history_capacity: int = DEFAULT_HISTORY_CAPACITY,
 ) -> RunResult:
     """Как ``engine.run_seed``: раскладка общая (Python), цикл попыток — в Numba."""
-    _check_seed(seed)
+    check_seed(seed)
     rng = SplitMix64(seed)
     cells = layout(rng, values, label_counts, rules)
     result, _ = run_fast_traced(
