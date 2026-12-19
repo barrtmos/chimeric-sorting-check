@@ -57,7 +57,7 @@ def invariant_ok(cells: list[Cell]) -> bool:
         if cell.rule is not Rule.SELECTION:
             continue
         assert cell.pointer is not None
-        if cell.pointer > position:
+        if not 0 <= cell.pointer <= position:
             return False
         if any(cells[j].value > cell.value for j in range(cell.pointer)):
             return False
@@ -264,6 +264,31 @@ def test_only_selection_has_pointer() -> None:
     with pytest.raises(ValueError):
         Cell(0, 1, Rule.INSERTION, 0, pointer=0)
     assert Cell(0, 1, Rule.SELECTION, 0).pointer == 0
+
+
+def test_unknown_algotype_is_rejected() -> None:
+    for bad in ("bubble", "Б", 0, None):
+        with pytest.raises(ValueError):
+            Cell(0, 1, bad, 0)  # type: ignore[arg-type]
+    # Подмена правила у уже созданной клетки тоже не проходит молча.
+    cells = make("2Б 1Б")
+    cells[0].rule = "bubble"  # type: ignore[assignment]
+    with pytest.raises(ValueError):
+        attempt(cells, 0, RIGHT)
+    cells = make("2В 1С")
+    cells[1].rule = "selection"  # type: ignore[assignment]
+    with pytest.raises(ValueError):
+        attempt(cells, 1)
+
+
+def test_invariant_check_rejects_negative_pointer() -> None:
+    # Искусственный отрицательный указатель: проверка инварианта его не пропускает,
+    # а правило не уходит в отрицательный индекс списка.
+    cells = make("1Б 2С", pointers={1: -1})
+    assert not invariant_ok(cells)
+    r = attempt(cells, 1)
+    assert brief(r) == (Action.NONE, Reason.POINTER_OUTSIDE, 1, None, 1, None)
+    assert show(cells) == "1Б 2С"
 
 
 # ---------------------------------------------------------------------------

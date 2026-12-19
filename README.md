@@ -8,7 +8,7 @@ An independent and deterministic check of the second part of *Taining Zhang, Ada
 >
 > **What this project is about:** checking hands-on whether this picture reproduces, how sound the metric and the control behind it are, and whether it has a simple mechanical explanation.
 
-Work in progress: no experiment results yet. Done so far: the rules of the three algotypes (a single move of a single cell), covered by tests.
+Work in progress: no experiment results yet. Done so far: the rules of the three algotypes and a reference Python engine that replays a whole run from its seed, both covered by tests.
 
 ---
 
@@ -42,13 +42,15 @@ Work in progress: no experiment results yet. Done so far: the rules of the three
 │   ├── rng.py                 # Deterministic 64-bit SplitMix64 RNG
 │   ├── rng_fast.py            # Bit-exact RNG twin for Numba kernels (@njit)
 │   ├── metrics.py             # Disorder rulers: adjacent-neighbor, inversions, Spearman
-│   └── cells.py               # Algotype rules: one move of one cell (Bubble, Insertion, Selection)
+│   ├── cells.py               # Algotype rules: one move of one cell (Bubble, Insertion, Selection)
+│   └── engine.py              # Reference Python engine: a whole run from a seed or an explicit queue
 │
 └── tests/
-    └── test_cells.py          # Algotype rules: hand-checked moves and the Selection pointer invariant
+    ├── test_cells.py          # Algotype rules: hand-checked moves and the Selection pointer invariant
+    └── test_engine.py         # Engine: reproducibility, start of experiment vs control, stop, inversions
 ```
 
-The RNG and the rulers are carried over from the previous project without changes to their logic. The algotype rules follow the behavior of the authors' code as is, without fixes (ascending order, no frozen cells for now); a cell's color label is stored separately from its rule and never affects its decisions. The tests also check, by exhaustively enumerating every reachable state of small arrays, that a Selection cell's pointer never ends up to the right of the cell. The scheduler, the chimeric array engine, its Numba twin and the clustering metric are not written yet.
+The RNG and the rulers are carried over from the previous project without changes to their logic. The algotype rules follow the behavior of the authors' code as is, without fixes (ascending order, no frozen cells for now); a cell's color label is stored separately from its rule and never affects its decisions. The tests also check, by exhaustively enumerating every reachable state of small arrays, that a Selection cell's pointer never ends up to the right of the cell. The engine picks one cell uniformly at random and gives it one attempt; this models the order of moves but does not reproduce the authors' threads. Every run is restored from its seed: the same seed gives the same start for the experiment and its same-rule control, and the use of random numbers is fixed (see the docstring of `src/engine.py`). Attempts and swaps are counted separately; the start is kept apart from the snapshots taken after each swap; a detailed per-attempt history is recorded only on request. The Numba twin of the engine, the burst mode and the clustering metric are not written yet.
 
 ```bash
 # Set up a virtual environment (Python 3.12+)

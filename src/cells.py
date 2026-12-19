@@ -67,6 +67,8 @@ class Cell:
     pointer: int | None = None
 
     def __post_init__(self) -> None:
+        if not isinstance(self.rule, Rule):
+            raise ValueError(f"неизвестный алготип: {self.rule!r}")
         if self.rule is Rule.SELECTION:
             if self.pointer is None:
                 self.pointer = 0
@@ -124,6 +126,8 @@ def attempt(cells: list[Cell], position: int, side: int | None = None) -> Attemp
     if not 0 <= position < len(cells):
         raise IndexError(f"позиция {position} вне очереди длины {len(cells)}")
     cell = cells[position]
+    if not isinstance(cell.rule, Rule):
+        raise ValueError(f"неизвестный алготип: {cell.rule!r}")
     if cell.rule is Rule.BUBBLE:
         if side not in (LEFT, RIGHT):
             raise ValueError("для пузырька сторона задаётся явно: LEFT или RIGHT")
