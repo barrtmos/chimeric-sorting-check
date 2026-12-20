@@ -8,14 +8,15 @@ An independent and deterministic check of the second part of *Taining Zhang, Ada
 >
 > **What this project is about:** checking hands-on whether this picture reproduces, how sound the metric and the control behind it are, and whether it has a simple mechanical explanation.
 
-All five experiments are done. The full technical report — figures, confidence intervals, p-values, the discrepancies we found between the paper and the authors' code, and the commands to reproduce every number — is in **[REPORT.md](REPORT.md)** ([Russian](REPORT.ru.md)). In short:
+> **[Open the interactive stand →](https://barrtmos.github.io/chimeric-sorting-check/)** — watch the colored line sort itself, compare it with the control and see where the clusters come from. English and Russian, runs in the browser, nothing to install.
+
+All five experiments are done, and the authors' own multithreaded code has been run directly as well. The full technical report — figures, confidence intervals, p-values, the discrepancies we found between the paper and the authors' code, and the commands to reproduce every number — is in **[REPORT.md](REPORT.md)** ([Russian](REPORT.ru.md)). In short:
 
 - **The clustering is real.** In every mix the share of same-algotype neighbours rises well above both controls midway (peaks 0.59–0.65 against about 0.51 in same-rule controls; none of 1000 recolored series reaches the real peak, p ≤ 0.001).
 - **It is mechanical.** Selection's long jumps pump it to the left edge and push the others to the right; slow cells stick together in pairs. A same-rule control where one label simply moves 20 times less often clusters as much as Bubble + Selection.
 - **Clusters that survive to the end with repeated values come from the equality rule,** not from a "natural tendency": with a fixed random tie-break they vanish (0.493, chance level).
 - **Opposing goals:** one pair truly freezes, another oscillates forever and is only stopped by the swap ceiling; with directions assigned at random rather than by algotype, the large clusters mostly disappear.
-
-An interactive demo is still to come.
+- **The authors' own code, run directly:** their threads move in short series of about 5 steps, which agrees with the paper's extra swaps of pure Selection (1055–1093 depending on machine load, against 1095.5 in the paper). The paper's peak heights agree with averaging each run's own maximum rather than with the peak of the mean curve.
 
 ---
 
@@ -43,6 +44,7 @@ An interactive demo is still to come.
 .
 ├── README.md                  # Project description (English — primary, this file)
 ├── README.ru.md               # Project description (Russian)
+├── .github/workflows/pages.yml # Publishes the stand (web/) to GitHub Pages
 ├── REPORT.md                  # Technical report: results, figures, discrepancies, reproduction (English)
 ├── REPORT.ru.md               # Technical report (Russian)
 ├── requirements.txt           # Pinned Python package versions
@@ -66,10 +68,15 @@ An interactive demo is still to come.
 │   ├── stage5_bursts.py       # Stage 5, part 2: "burst" scheduling as a model of the authors' threads
 │   ├── stage5_duplicates.py   # Stage 5, part 3: repeated values, blocks of equals and the equality rule
 │   ├── stage5_disorder.py     # Stage 5, part 4: opposing goals (ascending vs descending), freeze vs swap ceiling
-│   └── make_figures.py        # Report figures (English and Russian), drawn only from the JSON results
+│   ├── authors_code/          # Wrapper that runs the authors' unmodified code from a separate checkout
+│   ├── make_figures.py        # Report figures (English and Russian), drawn only from the JSON results
+│   └── export_web_data.py     # Data for the stand: chosen runs replayed by our engine plus summary numbers
 │
 ├── results/                   # JSON output of the full experiment runs (seeds and versions inside)
+│   ├── authors_code_run.json  # Summary of the direct runs of the authors' code
 │   └── figures/               # Report figures: en/ and ru/
+│
+├── web/                       # Interactive stand: page, styles, texts (EN/RU), code and exported data
 │
 └── tests/
     ├── test_cells.py          # Algotype rules: hand-checked moves and the Selection pointer invariant
@@ -84,7 +91,8 @@ An interactive demo is still to come.
     ├── test_stage5_bursts.py  # Stage 5, part 2: smoke run, burst length 1 equals the base engine
     ├── test_stage5_duplicates.py # Stage 5, part 3: smoke run, link to the base engine and burst mode
     ├── test_stage5_disorder.py # Stage 5, part 4: smoke run, determinism, completeness of the output
-    └── test_report.py         # Figures are generated, report links exist, key report numbers match the JSON
+    ├── test_report.py         # Figures are generated, report links exist, key report numbers match the JSON
+    └── test_web.py            # Stand data match the engine and the JSON, EN/RU texts complete, no network use
 ```
 
 The RNG and the rulers are carried over from the previous project without changes to their logic; the Numba RNG functions now have explicit signatures with an unsigned 64-bit state, so a state handed back from Python as a plain integer can no longer be compiled as a signed one.
@@ -116,8 +124,11 @@ python3 -m venv .venv
 
 # Redraw the report figures from the JSON results
 .venv/bin/python -m experiments.make_figures
+
+# Re-export the stand data, then open web/index.html in a browser
+.venv/bin/python -m experiments.export_web_data
 ```
 
-> **About the authors' original code:** all modules in this repository are being written from scratch. The authors' official repository ([`Zhangtaining/cell_research`](https://github.com/Zhangtaining/cell_research)) is used for comparison only and is not included in this project for licensing reasons.
+> **About the authors' original code:** all modules in this repository are written from scratch. The authors' official repository ([`Zhangtaining/cell_research`](https://github.com/Zhangtaining/cell_research)) is used for comparison only and is not included in this project for licensing reasons. To run it directly, the wrapper in `experiments/authors_code/` takes a path to your own checkout of the authors' repository (see Section 5 of the report).
 
 </details>

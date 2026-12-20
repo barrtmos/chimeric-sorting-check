@@ -1,0 +1,575 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Chimeric Arrays — An Interactive Check</title>
+  <link rel="icon" type="image/png" href="logo.png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="topbar" id="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="#top">
+        <img class="brand-logo" src="logo.png" alt="" width="34" height="34">
+        <span class="brand-dots" aria-hidden="true">
+          <span style="background: var(--bubble)"></span>
+          <span style="background: var(--insertion)"></span>
+          <span style="background: var(--selection)"></span>
+        </span>
+        <span data-i18n="brandName">Chimeric Arrays</span>
+      </a>
+
+      <div class="topbar-actions">
+        <a class="report-link" id="report-link" href="https://github.com/barrtmos/chimeric-sorting-check/blob/main/REPORT.md">
+          <span data-i18n="reportLinkLabel">Technical report</span> ↗
+        </a>
+        <div class="lang-toggle" role="group" aria-label="Language">
+          <button class="lang-btn" type="button" data-lang="en">EN</button>
+          <button class="lang-btn" type="button" data-lang="ru">RU</button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- HERO / FIRST SCREEN -->
+    <section class="hero">
+      <div class="container">
+        <div class="prose">
+          <p class="eyebrow" data-i18n="heroEyebrow"></p>
+          <h1 class="hero-title" data-i18n="heroTitle"></h1>
+          <p class="hero-subtitle" data-i18n="heroSubtitle"></p>
+        </div>
+
+        <div class="hero-stage">
+          <div class="hero-stage-head">
+            <div class="color-key" id="hero-color-key"></div>
+
+            <div class="hero-live-meta">
+              <div class="hero-pill" id="hero-pill">
+                <span data-i18n="heroNeighborsLabel"></span>
+                <span class="hero-pill-value" id="hero-neighbors-val">—</span>
+                <span class="hero-pill-chance" id="hero-neighbors-chance"></span>
+              </div>
+              <button class="icon-btn" id="hero-toggle" type="button" aria-label="Pause preview">
+                <svg id="hero-toggle-icon" width="14" height="14" viewBox="0 0 14 14" fill="currentColor" aria-hidden="true"></svg>
+              </button>
+            </div>
+          </div>
+
+          <div class="canvas-wrap">
+            <canvas class="hero-canvas" id="hero-canvas"></canvas>
+          </div>
+
+          <div class="hero-stage-foot">
+            <p class="hero-callout" id="hero-callout"></p>
+            <div class="hero-progress-track" aria-hidden="true">
+              <div class="hero-progress-fill" id="hero-progress-fill"></div>
+            </div>
+          </div>
+        </div>
+
+        <a class="hero-scroll" href="#screen-1">
+          <span data-i18n="heroScrollCta"></span>
+          <span aria-hidden="true">↓</span>
+        </a>
+      </div>
+    </section>
+
+    <!-- SCREEN 1: WHAT HAPPENS -->
+    <section class="section" id="screen-1">
+      <div class="container">
+        <div class="prose">
+          <p class="eyebrow" data-i18n="s1Eyebrow"></p>
+          <h2 class="section-title" data-i18n="s1Title"></h2>
+          <p class="section-lead" data-i18n="s1Lead"></p>
+        </div>
+
+        <div class="stage-card">
+          <div class="mix-bar" id="s1-mix-bar" role="tablist"></div>
+
+          <div class="metrics-row">
+            <div class="metric">
+              <div class="metric-head">
+                <span class="metric-label" data-i18n="metricNeighbors"></span>
+                <span class="tip-wrap">
+                  <button class="tip-btn" type="button" aria-expanded="false" aria-label="Info">?</button>
+                  <span class="tip-popover" id="s1-tip-neighbors" role="tooltip"></span>
+                </span>
+              </div>
+              <div class="metric-value" id="s1-val-neighbors">—</div>
+              <div class="metric-sub" id="s1-sub-neighbors"></div>
+            </div>
+
+            <div class="metric">
+              <div class="metric-head">
+                <span class="metric-label" data-i18n="metricPeak"></span>
+                <span class="tip-wrap">
+                  <button class="tip-btn" type="button" aria-expanded="false" aria-label="Info">?</button>
+                  <span class="tip-popover" id="s1-tip-peak" role="tooltip"></span>
+                </span>
+              </div>
+              <div class="metric-value" id="s1-val-peak">—</div>
+              <div class="metric-sub" id="s1-sub-peak"></div>
+            </div>
+
+            <div class="metric">
+              <div class="metric-head">
+                <span class="metric-label" data-i18n="metricSwaps"></span>
+                <span class="tip-wrap">
+                  <button class="tip-btn" type="button" aria-expanded="false" aria-label="Info">?</button>
+                  <span class="tip-popover" id="s1-tip-swaps" role="tooltip"></span>
+                </span>
+              </div>
+              <div class="metric-value" id="s1-val-swaps">—</div>
+              <div class="metric-sub" id="s1-sub-swaps"></div>
+            </div>
+          </div>
+
+          <div class="canvas-wrap">
+            <canvas class="bars-canvas" id="s1-bars"></canvas>
+          </div>
+          <div class="bars-caption">
+            <span data-i18n="ribbonLegend"></span>
+            <span class="bar-hover-readout" id="s1-bar-hover"></span>
+          </div>
+
+          <div class="controls">
+            <div class="controls-top">
+              <div class="controls-buttons">
+                <button class="btn-primary" id="s1-play" type="button">
+                  <svg id="s1-play-icon" width="12" height="12" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true"></svg>
+                  <span id="s1-play-text"></span>
+                </button>
+                <button class="btn-ghost" id="s1-reset" type="button" data-i18n="ctrlReset"></button>
+                <button class="btn-ghost" id="s1-step-back" type="button">−1</button>
+                <button class="btn-ghost" id="s1-step-fwd" type="button">+1</button>
+                <button class="btn-ghost" id="s1-jump-peak" type="button" data-i18n="ctrlPeak"></button>
+              </div>
+
+              <div class="speed-group">
+                <span class="speed-label" data-i18n="ctrlSpeed"></span>
+                <div class="speed-pills" id="s1-speeds">
+                  <button class="speed-btn is-active" type="button" data-speed="0.5">0.5×</button>
+                  <button class="speed-btn" type="button" data-speed="1">1×</button>
+                  <button class="speed-btn" type="button" data-speed="3">3×</button>
+                  <button class="speed-btn" type="button" data-speed="8">8×</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="slider-row">
+              <input class="scrub-slider" id="s1-slider" type="range" min="0" max="100" value="0">
+            </div>
+          </div>
+
+          <div class="curve-block">
+            <div class="curve-head">
+              <h3 class="curve-title" data-i18n="curveTitle"></h3>
+              <p class="curve-hint" data-i18n="curveHint"></p>
+            </div>
+            <canvas class="curve-canvas" id="s1-curve"></canvas>
+          </div>
+        </div>
+
+        <div class="rules-strip" id="s1-rules-strip"></div>
+      </div>
+    </section>
+
+    <!-- SCREEN 2: EXPERIMENT VS CONTROL -->
+    <section class="section" id="screen-2">
+      <div class="container">
+        <div class="prose">
+          <p class="eyebrow" data-i18n="s2Eyebrow"></p>
+          <h2 class="section-title" data-i18n="s2Title"></h2>
+          <p class="section-lead" data-i18n="s2Lead"></p>
+        </div>
+
+        <div class="stage-card">
+          <div class="mix-bar" id="s2-pair-bar" role="tablist"></div>
+
+          <div class="metrics-row">
+            <div class="metric">
+              <div class="metric-head">
+                <span class="metric-label" data-i18n="s2MetricMix"></span>
+                <span class="tip-wrap">
+                  <button class="tip-btn" type="button" aria-expanded="false" aria-label="Info">?</button>
+                  <span class="tip-popover" id="s2-tip-mix" role="tooltip"></span>
+                </span>
+              </div>
+              <div class="metric-value" id="s2-val-mix">—</div>
+              <div class="metric-sub" id="s2-sub-mix"></div>
+            </div>
+
+            <div class="metric">
+              <div class="metric-head">
+                <span class="metric-label" data-i18n="s2MetricCtrl"></span>
+                <span class="tip-wrap">
+                  <button class="tip-btn" type="button" aria-expanded="false" aria-label="Info">?</button>
+                  <span class="tip-popover" id="s2-tip-ctrl" role="tooltip"></span>
+                </span>
+              </div>
+              <div class="metric-value" id="s2-val-ctrl">—</div>
+              <div class="metric-sub" id="s2-sub-ctrl"></div>
+            </div>
+
+            <div class="metric">
+              <div class="metric-head">
+                <span class="metric-label" data-i18n="s2MetricProgress"></span>
+                <span class="tip-wrap">
+                  <button class="tip-btn" type="button" aria-expanded="false" aria-label="Info">?</button>
+                  <span class="tip-popover" id="s2-tip-progress" role="tooltip"></span>
+                </span>
+              </div>
+              <div class="metric-value" id="s2-val-progress">—</div>
+              <div class="metric-sub" id="s2-sub-progress"></div>
+            </div>
+          </div>
+
+          <div class="dual-grid">
+            <div class="sub-stage">
+              <div class="sub-stage-head">
+                <h3 class="sub-stage-title" data-i18n="s2PanelMix"></h3>
+                <div class="color-key" id="s2-key-mix"></div>
+              </div>
+              <canvas class="mini-bars-canvas" id="s2-bars-mix"></canvas>
+            </div>
+
+            <div class="sub-stage">
+              <div class="sub-stage-head">
+                <h3 class="sub-stage-title" data-i18n="s2PanelCtrl"></h3>
+                <div class="color-key" id="s2-key-ctrl"></div>
+              </div>
+              <canvas class="mini-bars-canvas" id="s2-bars-ctrl"></canvas>
+            </div>
+          </div>
+
+          <div class="controls">
+            <div class="controls-top">
+              <div class="controls-buttons">
+                <button class="btn-primary" id="s2-play" type="button">
+                  <svg id="s2-play-icon" width="12" height="12" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true"></svg>
+                  <span id="s2-play-text"></span>
+                </button>
+                <button class="btn-ghost" id="s2-reset" type="button" data-i18n="ctrlReset"></button>
+                <button class="btn-ghost" id="s2-jump-peak" type="button" data-i18n="ctrlPeak"></button>
+              </div>
+            </div>
+            <div class="slider-row">
+              <input class="scrub-slider" id="s2-slider" type="range" min="0" max="1000" value="0">
+            </div>
+          </div>
+
+          <div class="curve-block">
+            <div class="curve-head">
+              <h3 class="curve-title" data-i18n="s2CurveTitle"></h3>
+              <p class="curve-hint" data-i18n="curveHint"></p>
+            </div>
+            <canvas class="curve-canvas" id="s2-curve"></canvas>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SCREEN 3: WHY IT HAPPENS -->
+    <section class="section" id="screen-3">
+      <div class="container">
+        <div class="prose">
+          <p class="eyebrow" data-i18n="s3Eyebrow"></p>
+          <h2 class="section-title" data-i18n="s3Title"></h2>
+          <p class="section-lead" data-i18n="s3Lead"></p>
+        </div>
+
+        <div class="stage-card">
+          <div class="dual-grid">
+            <div class="sub-stage">
+              <div class="sub-stage-head">
+                <h3 class="sub-stage-title" data-i18n="s3LeftTitle"></h3>
+                <div class="color-key" id="s3-key-left"></div>
+              </div>
+              <p class="sub-stage-sub" data-i18n="s3LeftSub"></p>
+              <canvas class="mini-bars-canvas" id="s3-bars-left"></canvas>
+              <div class="mini-controls">
+                <button class="btn-ghost" id="s3-left-play" type="button"></button>
+                <button class="btn-ghost" id="s3-left-peak" type="button" data-i18n="ctrlPeak"></button>
+                <input class="scrub-slider" id="s3-left-slider" type="range" min="0" max="100" value="0">
+              </div>
+              <div class="inline-stat">
+                <span id="s3-left-badge"></span>
+                <span class="tip-wrap">
+                  <button class="tip-btn" type="button" aria-expanded="false" aria-label="Info">?</button>
+                  <span class="tip-popover" id="s3-tip-left" role="tooltip"></span>
+                </span>
+              </div>
+            </div>
+
+            <div class="sub-stage">
+              <div class="sub-stage-head">
+                <h3 class="sub-stage-title" data-i18n="s3RightTitle"></h3>
+                <div class="color-key" id="s3-key-right"></div>
+              </div>
+              <p class="sub-stage-sub" data-i18n="s3RightSub"></p>
+              <canvas class="mini-bars-canvas" id="s3-bars-right"></canvas>
+              <div class="mini-controls">
+                <button class="btn-ghost" id="s3-right-play" type="button"></button>
+                <button class="btn-ghost" id="s3-right-peak" type="button" data-i18n="ctrlPeak"></button>
+                <input class="scrub-slider" id="s3-right-slider" type="range" min="0" max="100" value="0">
+              </div>
+              <div class="inline-stat">
+                <span id="s3-right-badge"></span>
+                <span class="tip-wrap">
+                  <button class="tip-btn" type="button" aria-expanded="false" aria-label="Info">?</button>
+                  <span class="tip-popover" id="s3-tip-right" role="tooltip"></span>
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <div class="takeaway-banner" data-i18n="s3Takeaway"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SCREEN 4: AUTHORS' THREADS & BURSTS -->
+    <section class="section" id="screen-4">
+      <div class="container">
+        <div class="prose">
+          <p class="eyebrow" data-i18n="s4Eyebrow"></p>
+          <h2 class="section-title" data-i18n="s4Title"></h2>
+          <p class="section-lead" data-i18n="s4Lead"></p>
+        </div>
+
+        <div class="stage-card">
+          <div class="mix-bar" id="s4-burst-bar" role="tablist"></div>
+
+          <div class="metrics-row">
+            <div class="metric">
+              <div class="metric-head">
+                <span class="metric-label" data-i18n="s4MetricPeak"></span>
+                <span class="tip-wrap">
+                  <button class="tip-btn" type="button" aria-expanded="false" aria-label="Info">?</button>
+                  <span class="tip-popover" id="s4-tip-peak" role="tooltip"></span>
+                </span>
+              </div>
+              <div class="metric-value is-elevated" id="s4-val-peak">—</div>
+              <div class="metric-sub" id="s4-sub-peak"></div>
+            </div>
+
+            <div class="metric">
+              <div class="metric-head">
+                <span class="metric-label" data-i18n="s4MetricSwaps"></span>
+                <span class="tip-wrap">
+                  <button class="tip-btn" type="button" aria-expanded="false" aria-label="Info">?</button>
+                  <span class="tip-popover" id="s4-tip-swaps" role="tooltip"></span>
+                </span>
+              </div>
+              <div class="metric-value" id="s4-val-swaps">—</div>
+              <div class="metric-sub" id="s4-sub-swaps"></div>
+            </div>
+
+            <div class="metric">
+              <div class="metric-head">
+                <span class="metric-label" data-i18n="s4MetricAuthors"></span>
+                <span class="tip-wrap">
+                  <button class="tip-btn" type="button" aria-expanded="false" aria-label="Info">?</button>
+                  <span class="tip-popover" id="s4-tip-authors" role="tooltip"></span>
+                </span>
+              </div>
+              <div class="metric-value" id="s4-val-authors" data-i18n="s4MetricAuthorsVal"></div>
+              <div class="metric-sub" id="s4-sub-authors"></div>
+            </div>
+          </div>
+
+          <div class="canvas-wrap">
+            <canvas class="mini-bars-canvas" id="s4-bars"></canvas>
+          </div>
+
+          <div class="controls">
+            <div class="controls-top">
+              <div class="controls-buttons">
+                <button class="btn-primary" id="s4-play" type="button">
+                  <svg id="s4-play-icon" width="12" height="12" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true"></svg>
+                  <span id="s4-play-text"></span>
+                </button>
+                <button class="btn-ghost" id="s4-reset" type="button" data-i18n="ctrlReset"></button>
+                <button class="btn-ghost" id="s4-jump-peak" type="button" data-i18n="ctrlPeak"></button>
+              </div>
+            </div>
+            <div class="slider-row">
+              <input class="scrub-slider" id="s4-slider" type="range" min="0" max="100" value="0">
+            </div>
+          </div>
+
+          <div class="curve-block">
+            <div class="curve-head">
+              <h3 class="curve-title" data-i18n="s4CurveTitle"></h3>
+              <p class="curve-hint" data-i18n="s4CurveHint"></p>
+            </div>
+            <canvas class="curve-canvas" id="s4-curve"></canvas>
+          </div>
+
+          <div class="note-callout" id="s4-authors-note"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SCREEN 5: DUPLICATE VALUES -->
+    <section class="section" id="screen-5">
+      <div class="container">
+        <div class="prose">
+          <p class="eyebrow" data-i18n="s5Eyebrow"></p>
+          <h2 class="section-title" data-i18n="s5Title"></h2>
+          <p class="section-lead" data-i18n="s5Lead"></p>
+        </div>
+
+        <div class="stage-card">
+          <div class="mix-bar" id="s5-mode-bar" role="tablist">
+            <button class="mix-pill is-active" type="button" data-mode="equality" data-i18n="s5ModeEquality"></button>
+            <button class="mix-pill" type="button" data-mode="tie_break" data-i18n="s5ModeTieBreak"></button>
+          </div>
+
+          <div class="metrics-row is-two">
+            <div class="metric">
+              <div class="metric-head">
+                <span class="metric-label" data-i18n="s5MetricFinal"></span>
+                <span class="tip-wrap">
+                  <button class="tip-btn" type="button" aria-expanded="false" aria-label="Info">?</button>
+                  <span class="tip-popover" id="s5-tip-final" role="tooltip"></span>
+                </span>
+              </div>
+              <div class="metric-value" id="s5-val-final">—</div>
+              <div class="metric-sub" id="s5-sub-final"></div>
+            </div>
+
+            <div class="metric">
+              <div class="metric-head">
+                <span class="metric-label" data-i18n="s5MetricLadder"></span>
+                <span class="tip-wrap">
+                  <button class="tip-btn" type="button" aria-expanded="false" aria-label="Info">?</button>
+                  <span class="tip-popover" id="s5-tip-ladder" role="tooltip"></span>
+                </span>
+              </div>
+              <div class="metric-value" id="s5-val-ladder">—</div>
+              <div class="metric-sub" data-i18n="s5MetricLadderSub"></div>
+            </div>
+          </div>
+
+          <div class="canvas-wrap">
+            <canvas class="bars-canvas" id="s5-bars"></canvas>
+          </div>
+          <div class="bars-caption">
+            <span id="s5-caption"></span>
+            <div class="color-key" id="s5-color-key"></div>
+          </div>
+
+          <div class="controls">
+            <div class="controls-top">
+              <div class="controls-buttons">
+                <button class="btn-primary" id="s5-play" type="button">
+                  <svg id="s5-play-icon" width="12" height="12" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true"></svg>
+                  <span id="s5-play-text"></span>
+                </button>
+                <button class="btn-ghost" id="s5-reset" type="button" data-i18n="ctrlReset"></button>
+                <button class="btn-ghost" id="s5-finish" type="button" data-i18n="curveAxisEnd"></button>
+              </div>
+            </div>
+            <div class="slider-row">
+              <input class="scrub-slider" id="s5-slider" type="range" min="0" max="100" value="0">
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SCREEN 6: OPPOSING GOALS -->
+    <section class="section" id="screen-6">
+      <div class="container">
+        <div class="prose">
+          <p class="eyebrow" data-i18n="s6Eyebrow"></p>
+          <h2 class="section-title" data-i18n="s6Title"></h2>
+          <p class="section-lead" data-i18n="s6Lead"></p>
+        </div>
+
+        <div class="stage-card">
+          <div class="dual-grid">
+            <div class="sub-stage">
+              <div class="sub-stage-head">
+                <h3 class="sub-stage-title" data-i18n="s6LeftTitle"></h3>
+                <span class="status-badge is-teal" id="s6-left-status"></span>
+              </div>
+              <div class="color-key" id="s6-key-left"></div>
+              <canvas class="mini-bars-canvas" id="s6-bars-left"></canvas>
+              <div class="mini-controls">
+                <button class="btn-ghost" id="s6-left-play" type="button"></button>
+                <button class="btn-ghost" id="s6-left-reset" type="button" data-i18n="ctrlReset"></button>
+                <input class="scrub-slider" id="s6-left-slider" type="range" min="0" max="100" value="0">
+              </div>
+              <div class="inline-stat">
+                <div class="inline-stat-meta">
+                  <span id="s6-left-metric"></span>
+                  <span class="inline-stat-sub" id="s6-left-sub"></span>
+                </div>
+                <span class="tip-wrap">
+                  <button class="tip-btn" type="button" aria-expanded="false" aria-label="Info">?</button>
+                  <span class="tip-popover" id="s6-tip-left" role="tooltip"></span>
+                </span>
+              </div>
+            </div>
+
+            <div class="sub-stage">
+              <div class="sub-stage-head">
+                <h3 class="sub-stage-title" data-i18n="s6RightTitle"></h3>
+                <span class="status-badge is-amber" id="s6-right-status"></span>
+              </div>
+              <div class="color-key" id="s6-key-right"></div>
+              <canvas class="mini-bars-canvas" id="s6-bars-right"></canvas>
+              <div class="mini-controls">
+                <button class="btn-ghost" id="s6-right-play" type="button"></button>
+                <button class="btn-ghost" id="s6-right-head" type="button" data-i18n="s6BtnHead"></button>
+                <button class="btn-ghost" id="s6-right-tail" type="button" data-i18n="s6BtnTail"></button>
+              </div>
+              <div class="inline-stat">
+                <div class="inline-stat-meta">
+                  <span id="s6-right-metric"></span>
+                  <span class="inline-stat-sub" id="s6-right-sub"></span>
+                </div>
+                <span class="tip-wrap">
+                  <button class="tip-btn" type="button" aria-expanded="false" aria-label="Info">?</button>
+                  <span class="tip-popover" id="s6-tip-right" role="tooltip"></span>
+                </span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SCREEN 7: PAPER VS OUR CHECK -->
+    <section class="section" id="screen-7">
+      <div class="container">
+        <div class="prose">
+          <p class="eyebrow" data-i18n="s7Eyebrow"></p>
+          <h2 class="section-title" data-i18n="s7Title"></h2>
+          <p class="section-lead" data-i18n="s7Lead"></p>
+        </div>
+
+        <div class="verdict-list" id="s7-verdicts"></div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <span data-i18n="footerNote"></span>
+      <a class="report-link" id="footer-report-link" href="https://github.com/barrtmos/chimeric-sorting-check/blob/main/REPORT.md">
+        <span data-i18n="reportLinkLabel"></span> ↗
+      </a>
+    </div>
+  </footer>
+
+  <script src="data.js"></script>
+  <script src="i18n.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
