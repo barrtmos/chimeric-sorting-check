@@ -47,6 +47,7 @@ All five experiments are done, and the authors' own multithreaded code has been 
 ├── .github/workflows/pages.yml # Publishes the stand (web/) to GitHub Pages
 ├── REPORT.md                  # Technical report: results, figures, discrepancies, reproduction (English)
 ├── REPORT.ru.md               # Technical report (Russian)
+├── LICENSE                    # MIT license
 ├── requirements.txt           # Pinned Python package versions
 │
 ├── src/

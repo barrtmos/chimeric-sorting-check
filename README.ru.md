@@ -47,6 +47,7 @@
 ├── .github/workflows/pages.yml # Публикует стенд (web/) на GitHub Pages
 ├── REPORT.md                  # Технический отчёт: результаты, графики, расхождения, воспроизведение (English)
 ├── REPORT.ru.md               # Технический отчёт (Русский)
+├── LICENSE                    # Лицензия MIT
 ├── requirements.txt           # Фиксированные версии Python-пакетов
 │
 ├── src/
