@@ -4,7 +4,7 @@
 
 An independent, fully deterministic verification of the second part of Taining Zhang, Adam Goldstein, and Michael Levin, *"Classical Sorting Algorithms as a Model of Morphogenesis"* ([arXiv:2401.05375v1](https://arxiv.org/abs/2401.05375v1) — all page numbers below refer to v1; published in *Adaptive Behavior* 2025) — **chimeric arrays** (pp. 12–15, Figs. 8–9).
 
-Every numerical value reported for our experiments comes directly from the five JSON output files in [`results/`](results/stage4_baseline.json) produced by deterministic runs (`SplitMix64`; Python `3.12.3`, NumPy `2.5.5`, Numba `0.68.1` are recorded in each JSON's `environment` block; Matplotlib `3.11.2` and pytest `9.2.0` are pinned in [`requirements.txt`](requirements.txt)). All figures are generated directly from those JSON files by [`experiments/make_figures.py`](experiments/make_figures.py) and cross-checked against both language versions of this report in [`tests/test_report.py`](tests/test_report.py).
+Every numerical value reported for our experiments comes directly from the six JSON output files in [`results/`](results/stage4_baseline.json): five produced by our deterministic engine (`SplitMix64`; Python `3.12.3`, NumPy `2.5.5`, Numba `0.68.1` are recorded in each JSON's `environment` block) plus [`results/authors_code_run.json`](results/authors_code_run.json) summarizing direct runs of the authors' unmodified multithreaded code (commit `1fd2bd5`, Linux, Python `3.12.3`). Matplotlib `3.11.2` and pytest `9.2.0` are pinned in [`requirements.txt`](requirements.txt). All figures are generated directly from those JSON files by [`experiments/make_figures.py`](experiments/make_figures.py) and cross-checked against both language versions of this report in [`tests/test_report.py`](tests/test_report.py).
 
 > **Notation conventions used throughout this report:**
 > - Algotypes: `B` = Bubble Sort, `I` = Insertion Sort, `S` = Selection Sort. `X+Y` denotes a chimeric mixture; `X|X` denotes a same-rule negative control with two (or three) distinct color labels.
@@ -22,7 +22,7 @@ Temporary same-algotype clustering during chimeric sorting **is real**: it repro
 | Paper claim | Verdict | Key evidence (from JSON) | Boundary / caveat |
 |---|---|---|---|
 | **1. Mixed arrays still sort; swap count lies between pure rules** (p. 13, Fig. 8B) | **Confirmed** | All `1000/1000` baseline runs (`stage4_baseline.json`) and `4000/4000` burst runs (`stage5_bursts.json`) reach `SORTED`. Single-step swaps: `B|B` & `I|I` = `2467.1`, `S|S` = `993.9`, `B+S` = `1727.2`, `I+S` = `1555.4`, `B+I` = `2467.1` (mixtures within 1.5% of paper). | Pure `S|S` takes 9% fewer swaps in single-step mode (`993.9` vs `1095.5`); under bursts it crosses `1095.5` between length `5` (`1064.3`) and `20` (`1175.8`). |
-| **2. Same-algotype cells cluster mid-sort; no clustering in controls** (pp. 13–14, Fig. 8A) | **Effect confirmed; explanation is mechanical; control peaks in text are inflated** | Single-step peaks (`Grid.MAIN / PAIRS`): `B+S` `0.591 @ 33%`, `B+I` `0.618 @ 26%`, `I+S` `0.646 @ 23%`, `B+I+S` `0.523 @ 29%`; all `p ≤ 0.001` (0 of 1000 recolored series), bootstrap `Δ` vs controls `+0.078` to `+0.191`. Flat controls stay at `0.506–0.513` (`Grid.MAIN / PAIRS`). | Two mechanical drivers explain it without "attraction": spatial pumping by `S` (10 zones explain `94%` in `I+S`, `70%` in `B+S`, `54%` in `B+I+S`) and slow-pair sticking (`B|B@5%` same-rule reaches `0.592`, matching `B+S`). Paper's control peaks `0.57–0.65` are consistent with mean individual maxima (`0.558–0.616` on `Grid.AUTHORS / AUTHORS`, though `I|I` is below `0.57` and one control set gave three values in the paper), not mean curves (`0.502–0.508`). |
+| **2. Same-algotype cells cluster mid-sort; no clustering in controls** (pp. 13–14, Fig. 8A) | **Effect confirmed; explanation is mechanical; control peaks in text are inflated** | Single-step peaks (`Grid.MAIN / PAIRS`): `B+S` `0.591 @ 33%`, `B+I` `0.618 @ 26%`, `I+S` `0.646 @ 23%`, `B+I+S` `0.523 @ 29%`; all `p ≤ 0.001` (0 of 1000 recolored series), bootstrap `Δ` vs controls `+0.078` to `+0.191`. Flat controls stay at `0.506–0.513` (`Grid.MAIN / PAIRS`). Direct runs of the authors' code on Linux (`Grid.AUTHORS / AUTHORS`, `n=20`) give `mean_curve_peak` `0.6275–0.6380` (`B+S` `0.6630` sequential) with flat controls `0.4925–0.5175`, and `mean_frame_max` `0.6660–0.6950` with `B\|B` `0.6060`. | Two mechanical drivers explain it without "attraction": spatial pumping by `S` (10 zones explain `94%` in `I+S`, `70%` in `B+S`, `54%` in `B+I+S`) and slow-pair sticking (`B\|B@5%` same-rule reaches `0.592`, matching `B+S`). On the authors' code, mixture peak heights agree with `mean_frame_max` (within `0.01–0.025`), while peak locations agree with `mean_curve_peak`; out of three control numbers in text (`0.61 / 0.65 / 0.57`), our single `B\|B` control gives one (`0.6060`, matching only `0.61`, leaving `0.65` and `0.57` unexplained). |
 | **3. With duplicate values, clusters persist to finish as an unmasked "natural tendency"** (p. 14, Fig. 8D–E) | **Reproduces at 10×10, but caused by the equality rule, not "attraction"** | On `10×10` (`N = 100`, `Grid.AUTHORS / AUTHORS`, burst 1): final `B+S` = `0.676` (`0.646` at burst `∞`), `I+S` = `0.692` (`0.678` at `∞`) vs paper `0.65` and `0.70`; `B+I` returns to `0.497` (`Δ = 0.000`). On `10×20` (`N = 200`, code size): `0.762–0.771`. | Block composition explains `0–1%`; all excess is within-block ordering (`S` left `0.85 → 0.06`, `B`/`I` right `0.15 → 0.94`). Under fixed random tie-break (`C2`), final `PAIRS` collapses to `0.493`. Allowing `S` to swap equals (`C1`) sorts `0/600` runs. |
 | **4. Opposing goals settle into a stable intermediate equilibrium** (p. 15, Fig. 9) | **Partially confirmed; strongly depends on pair and direction assignment** | By type (`15 000` swaps, burst 1): `I↑+S↓` truly freezes (`100%` `frozen`, `329` swaps), `B↑+I↓` mostly freezes (`82%`), but `S↑+B↓` hits the swap ceiling in `97%` of runs (`100%` at burst `∞`; at `50 000` swaps, still `97%` at burst 1 and `100%` at burst `∞`) with `3.8` cells still able to swap. | Macroscopic order and clustering plateau even in oscillating `S↑+B↓`, yet the flat tail in Fig. 9 is partly an artifact of `factor = 1.25` (repeating the final frame `21` of `101` times). Under random directions (`Block C`), directional dominance vanishes (`τ ≈ 0.000–0.007`) and final `PAIRS` collapses in `B+S` (`0.816 → 0.535`) and `B+I` (`0.672 → 0.515`). |
 
@@ -30,10 +30,10 @@ Temporary same-algotype clustering during chimeric sorting **is real**: it repro
 
 | Hypothesis | Verdict | Summary of findings |
 |---|---|---|
-| **H1. Burst scheduling (threads)** | **Consistent with burst model; not measured directly in authors' code** | Clustering exists at `burst = 1`. Increasing burst length raises `S|S` swaps (`993.9 → 1192.1`, crossing paper's `1095.5` between 5 and 20) and lifts only `B+S` substantially (`Grid.AUTHORS / AUTHORS`: `0.584 → 0.700`), restoring the paper's ordering `B+S > I+S > B+I` from burst 20 onward. At every burst length, `B+I` (`0.610–0.621` vs `0.65`), `I+S` (`0.640–0.651` vs `0.69`), and `B+I+S` (`0.517–0.527` vs `0.62`) stay below the paper; control peaks `0.57–0.65` are not explained either. |
+| **H1. Burst scheduling (threads)** | **Partially confirmed directly on authors' code (Linux)** | Clustering already exists at `burst = 1`. Direct runs of the authors' code on Linux confirm that threads act in bursts closest to length `5` (`Bubble` `1.88–1.97` swaps/burst parallel, `2.27` sequential; `Insertion` `7.16–7.97` per lock burst, between `5` and `20`), agreeing with the paper's `S\|S` swaps (`1054.9–1093.2` depending on machine load vs `1095.5` and single-step `993.9`). However, `sys.setswitchinterval` (`0.0005–0.05`) barely changes Linux bursts (OS lock handoff dominates), CPU load shifts scheduling noticeably, and on `Grid.AUTHORS / AUTHORS` `mean_curve_peak` stays below the paper (`B+I` `0.610–0.629` vs `0.65`, `I+S` `0.638–0.651` vs `0.69`, `B+S` `0.6275–0.6630` on Linux vs `0.72`). |
 | **H2. Mobility / stratification** | **Confirmed in refined two-mechanism form; literal "in-place" refuted** | Literal "already at final position vs not" (`Partition A`) explains only `0–1%` in mixes (`0–2%` for `final_prefix`). Instead, two mechanisms operate: (1) left-edge pumping by `S` (`Partition C`, 10 zones: `94%` in `I+S`, `70%` in `B+S`, `54%` in `B+I+S`) and (2) local sticking of slow pairs (`B|B@5%` same-rule reaches `0.592`, `p ≤ 0.001`, explaining `B+I` where zones explain only `18%`). |
 | **H3. Equality rule on duplicates** | **Fully confirmed** | `S` enters its final value block earlier (`45.4–54.5%` vs `49.8–63.6%`) and occupies the left side; `B`/`I` never swap past an equal cell and pile up on the right. Replacing `>=` with `>` (`C1`) breaks sorting (`0/600` sorted); fixed tie-break (`C2`) eliminates final clustering (`0.493`). |
-| **H4. Peak & significance inflation** | **Confirmed for controls; real mix effect survives** | Taking mean individual maxima raises flat controls from `0.502–0.508` to `0.558–0.616` (`Grid.AUTHORS / AUTHORS`), which is consistent with—and the most likely explanation for—the paper's `0.57–0.65` text values (note `I|I` `0.558` is below `0.57`, and one control dataset gave three different numbers in the paper). Under the honest peak-of-mean-curve metric and paired bootstrap / recoloring, all four mixes still exceed controls with `p ≤ 0.001`. |
+| **H4. Peak & significance inflation** | **Confirmed for controls; real mix effect survives** | Taking mean individual maxima raises flat controls from `0.502–0.508` to `0.558–0.616` in our engine (`Grid.AUTHORS / AUTHORS`), and on the authors' own code (`n=20`) from `0.4925–0.5175` to `0.6060` (`B\|B`), `0.6090` (`S\|S`), and `0.5465` (`I\|I`). Out of the paper's three control numbers (`0.61 / 0.65 / 0.57`), our single `B\|B` control gives one (`0.6060`), matching only `0.61` while the other two remain unexplained; simultaneously, `mean_frame_max` on the authors' code brings mixes to `0.6950 / 0.6810 / 0.6660`, matching `0.72 / 0.69 / 0.65` within `0.01–0.025`. Under the honest peak-of-mean-curve metric and paired bootstrap / recoloring, all four mixes still exceed controls with `p ≤ 0.001`. |
 | **H5. Ruler artifacts** | **Confirmed quantitatively; does not create the effect** | `PAIRS` (`/ (N−1)`) and `AUTHORS` (`/ N`) differ by a constant factor `(N−1)/N` (`0.005–0.007` at `N=100`). Literal `ALL_SAME` has a lower random level (`0.2475` vs `0.495` for 50/50) and still shows strong excess (`+0.113` to `+0.209`, `p ≤ 0.001`). |
 | **H6. Selection backward moves** | **Refuted for ascending ↑; confirmed under opposing goals** | In ascending sorting without frozen cells, the invariant `0 ≤ pointer ≤ pos` with `values[j] ≤ cell.value` for all `j < pointer` holds in every reachable state ([`tests/test_cells.py`](tests/test_cells.py)); `swaps ≤ inversions` holds in `100%` of ascending runs. Under opposing goals, the invariant breaks: `S` makes reverse-side swaps (`272.6` of `5709` in `A:S↑+B↓@1`, `1320.5` of `3621` in `C:B+S@1`) and pointers run off the edge (`17.1` cells in `A:S↑+B↓@1`). |
 | **H7. Opposing goals: ceiling & assignment** | **Confirmed** | `S↑+B↓` does not freeze (`97%` hit `15 000` swap limit at `burst=1`, `100%` at `burst=∞`, unchanged at `50 000`). Direction assignment controls both the order winner and clustering: random assignment (`Block C`) gives `τ ≈ 0` and collapses `B+S` and `B+I` clustering. |
@@ -289,6 +289,57 @@ At `5%` activity, two identical Bubble labels reach `0.592` (`Grid.MAIN / PAIRS`
 
 ---
 
+### 3.6 Direct Runs of the Authors' Multithreaded Code (`authors_code_run.json`)
+
+- **Data:** [`results/authors_code_run.json`](results/authors_code_run.json) (`180` completed runs across `4` series; `0` timeouts, `0` errors; all run invariants `is_sorted_ok`, `counts_match`, `two_labels_50_50` passed on `180/180` runs).
+- **Setup & wrapper:** executed on Linux (`AMD Ryzen 5 3600`, `6` physical cores / `12` threads, Python `3.12.3`) against the authors' unmodified repository ([`Zhangtaining/cell_research`](https://github.com/Zhangtaining/cell_research), commit `1fd2bd5`). The external wrapper ([`experiments/authors_code/`](experiments/authors_code/run_and_analyze.py)) imports the authors' modules without editing them, stubs `tkinter` in `sys.modules` when absent, wraps `threading.Lock` with a compact RLE counter (`TrackingLock`) and monkey-patches `MultiThreadCell.swap` at runtime to log swap initiators, and isolates each run in a fresh subprocess (preventing state carried over between runs through mutable defaults `export_steps=[]` in `MultiThreadCell.__init__` and enforcing a `120 s` per-run limit). Because the authors' repository contains no control-generation code, we built `B|B`, `I|I`, and `S|S` controls using the authors' `label` attribute (`0` for half the cells, `10` for the other half; verified 50/50 two-label snapshots in `take_snapshot()`). `random.seed(seed)` fixes **only** the initial permutation of values and labels (`N = 100`, `0..99`, 50/50); thread scheduling is non-deterministic.
+- **Series run:** (1) `main_0.005` — all `6` compositions (`B+S`, `B+I`, `I+S`, `B|B`, `I|I`, `S|S`), `20` runs each (`seed 0..19`, default `sys.getswitchinterval() = 0.005`, `10` parallel processes, matching the `20` runs averaged by the authors' `plot_average_data_from_experiment`); (2) `sens_0.0005` and `sens_0.05` — `B+S` and `S|S`, `10` runs each (`seed 0..9`, `10` parallel processes); (3) `seq_0.005` — `B+S` and `S|S`, `10` runs each (`seed 0..9`, strictly sequential `1` process, zero parallel CPU load). No bootstrap CI was computed (`mean ± std` reported, `ddof = 0` matching the authors' `np.std`).
+- **Peak metrics computed directly by the authors' own functions** (`analysis/cell_type_aggregation_analysis.py`, loaded via AST filtering of only the three hardcoded top-level plotting calls; `Grid.AUTHORS / AUTHORS`):
+  - **`B1` (`mean_curve_peak`):** maximum of the 101-point mean curve from `get_average_aggregation_array` and `std` at that point — exact output of `plot_average_data_from_experiment`.
+  - **`B2` (`mean_frame_max`):** mean ± `std` of per-run all-frame maxima from `get_max_aggregation_value` — the exact statistic passed into `get_ttest_value_for_aggregation_v2`.
+
+![Direct runs of the authors' multithreaded code: swaps and peaks](results/figures/en/07_authors_code_run.png)
+
+#### Swaps and Peaks on Authors' Code (`Grid.AUTHORS / AUTHORS`, `mean ± std`, no CI)
+
+| Series / Composition (`n`) | Swaps (`mean ± std`) | Paper swaps (p. 13) | `B1`: mean-curve peak (`Grid.AUTHORS / AUTHORS`) | `B2`: mean all-frame max (`Grid.AUTHORS / AUTHORS`) | Paper peaks (pp. 13–14) |
+|---|---:|---:|---|---|---|
+| `main_0.005` `B+S` (`20`) | `1790.5 ± 110.8` | `1740.9` | `0.6275 ± 0.0402 @ 42%` | **`0.6950 ± 0.0338`** | `0.72 @ 42%` |
+| `main_0.005` `B+I` (`20`) | `2473.8 ± 165.6` | `2476.02` | `0.6285 ± 0.0417 @ 19%` | **`0.6660 ± 0.0394`** | `0.65 @ 21%` |
+| `main_0.005` `I+S` (`20`) | `1633.2 ± 142.1` | `1534.77` | `0.6380 ± 0.0450 @ 24%` | **`0.6810 ± 0.0431`** | `0.69 @ 19%` |
+| `main_0.005` `B\|B` (`20`) | `2473.8 ± 165.6` | `2448.8` | `0.5060 ± 0.0614 @ 12%` | **`0.6060 ± 0.0291`** | text: `0.61±0.04` / `0.65±0.05` / `0.57±0.04`; Fig. 8: `~0.50` |
+| `main_0.005` `I\|I` (`20`) | `2473.8 ± 165.6` | `2482.8` | `0.4925 ± 0.0504 @ 25%` | `0.5465 ± 0.0413` | (same) |
+| `main_0.005` `S\|S` (`20`) | **`1093.2 ± 80.3`** | `1095.5` | `0.5175 ± 0.0592 @ 30%` | **`0.6090 ± 0.0325`** | (same) |
+| `seq_0.005` `B+S` (`10`, 1 proc) | `1885.5 ± 139.6` | `1740.9` | `0.6630 ± 0.0272 @ 42%` | `0.6990 ± 0.0217` | `0.72 @ 42%` |
+| `seq_0.005` `S\|S` (`10`, 1 proc) | **`1054.9 ± 60.5`** | `1095.5` | `0.5230 ± 0.0355 @ 35%` | `0.6100 ± 0.0232` | (controls) |
+| `sens_0.0005` `B+S` (`10`) | `1840.5 ± 195.5` | `1740.9` | `0.6490 ± 0.0413 @ 44%` | `0.7130 ± 0.0372` | `0.72 @ 42%` |
+| `sens_0.0005` `S\|S` (`10`) | `1157.3 ± 104.0` | `1095.5` | `0.5210 ± 0.0416 @ 49%` | `0.6120 ± 0.0223` | (controls) |
+| `sens_0.05` `B+S` (`10`) | `1828.3 ± 166.7` | `1740.9` | `0.6360 ± 0.0450 @ 48%` | `0.6950 ± 0.0301` | `0.72 @ 42%` |
+| `sens_0.05` `S\|S` (`10`) | `1112.7 ± 45.9` | `1095.5` | `0.5220 ± 0.0379 @ 68%` | `0.6080 ± 0.0268` | (controls) |
+
+#### Measured Thread Bursts vs Our Deterministic Burst Model (`stage5_bursts.json`)
+
+| Series / Composition | Type | Lock bursts: mean / med / p95 / max / `≥10` share | Consecutive swaps: mean / med / max / `≥10` share | Swaps per lock burst (`>0`): mean / `≥10` | Closest `stage5_bursts` length |
+|---|---|---:|---:|---:|---|
+| `main_0.005` `B+S` | `Bubble` | `3.23 / 2.0 / 9.0 / 138 / 18.3%` | `1.97 / 1.0 / 40 / 5.3%` | `1.96 / 5.2%` | **`@5`** (`1.99`) |
+| `main_0.005` `B+S` | `Selection` | `2.98 / 2.0 / 8.0 / 761 / 15.1%` | `1.00 / 1.0 / 1 / 0.0%` | `1.00 / 0.0%` | All (`1.00`) |
+| `main_0.005` `B+I` | `Bubble` / `Insertion` | `B: 3.58 / 2.0 / 10 / 1604 / 29.9%`; `I: 8.00 / 3.0 / 32 / 697 / 71.2%` | `B: 2.28 / 14.0%`; `I: 12.56 / 84.1%` | `B: 2.03 / 7.4%`; `I: 7.73 / 71.3%` | `B` near **`@5`**; `I` between **`@5` and `@20`** |
+| `main_0.005` `I+S` | `Insertion` / `Selection` | `I: 9.67 / 3.0 / 40 / 1234 / 76.9%`; `S: 4.73 / 2.0 / 14 / 2033 / 47.9%` | `I: 19.33 / 90.8%`; `S: 1.00 / 0.0%` | `I: 7.16 / 67.3%`; `S: 1.00 / 0.0%` | `I` between **`@5` and `@20`** |
+| `main_0.005` `B\|B` | `Bubble` | `5.10 / 2.0 / 14.0 / 1714 / 48.6%` | `1.88 / 1.0 / 33 / 4.1%` | `1.87 / 4.0%` | **`@5`** (`1.90`) |
+| `main_0.005` `I\|I` | `Insertion` | `9.90 / 3.0 / 41.0 / 1650 / 77.3%` | `26.32 / 20.0 / 97 / 95.0%` | `7.97 / 72.8%` | Lock: **`@5–@20`**; consec: **`@100`/`@∞`** |
+| `main_0.005` `S\|S` | `Selection` | `4.85 / 2.0 / 14.0 / 2037 / 50.1%` | `1.00 / 1.0 / 1 / 0.0%` | `1.00 / 0.0%` | All (`1.00`) |
+| `seq_0.005` `B+S` | `Bubble` | `3.66 / 3.0 / 8.0 / 95 / 11.0%` | **`2.27 / 1.0 / 37 / 9.3%`** | `2.26 / 9.2%` | Slightly above **`@5`** |
+| `seq_0.005` `S\|S` | `Selection` | `3.30 / 3.0 / 6.0 / 89 / 1.4%` | `1.00 / 1.0 / 1 / 0.0%` | `1.00 / 0.0%` | **`@5`** (`1054.9` vs `1064.3`) |
+
+- **Thread bursts and swaps:** the authors' threads genuinely execute in short bursts rather than single steps — closest overall to burst length `5` for `Bubble`/`Selection` (with a stochastic tail up to `33–40` swaps, absent in our hard-capped `@5`) and between `5` and `20` for `Insertion` per lock burst (`7.16–7.97`). This agrees with the paper's `S|S` excess swaps: `1054.9–1093.2` depending on machine load (`1054.9 ± 60.5` sequential, `1093.2 ± 80.3` parallel) vs `1095.5` in the paper and `993.9` in our single-step engine.
+- **Two peak definitions on the authors' own runs:**
+  - Under `B1` (`mean_curve_peak`, `Grid.AUTHORS / AUTHORS`), peak locations on 20 runs (`42%`, `19%`, `24%`) agree with the paper (`42%`, `21%`, `19%`) and control curves stay flat (`0.4925–0.5175`, agreeing with Fig. 8's *"no significant deviation from 50%"*), but mixture heights on Linux stay below the paper (`0.6275–0.6380` parallel, `0.6630` for sequential `B+S` vs `0.72 / 0.65 / 0.69`).
+  - Under `B2` (`mean_frame_max`, `get_max_aggregation_value`), mixture heights agree with the paper within `0.01–0.025` in the exact same order `B+S > I+S > B+I` (`0.6950`, `0.6810`, `0.6660`; `0.6990` sequential and `0.7130` at `sw = 0.0005` for `B+S`). Out of the paper's three control numbers (`0.61`, `0.65`, `0.57`), our single `B|B` control gives one — `0.6060 ± 0.0291` — matching only `0.61`, while `0.65` and `0.57` remain unexplained (note `S|S` gives `0.6090` and `I|I` `0.5465`).
+- **Sensitivity to switch interval vs machine load:** changing `sys.setswitchinterval` by `100×` (`0.0005 → 0.005 → 0.05`) barely alters `B+S` swap bursts (`Bubble` `1.96–1.97`, `≥10` `5.3–5.5%`) or peaks (`B1` `0.6275–0.6490`, `B2` `0.6950–0.7130`), because on Linux with 100 threads contending for one `threading.Lock`, OS `futex` lock handoff dominates over Python's bytecode timer. By contrast, **machine CPU load noticeably shifts thread scheduling**: an isolated `I|I` run (`verify`, 1 process) took `118.2 s` (`5.71M` lock acquisitions) vs `6.5 s` under 10-process load. Comparing `seq_0.005` against `main_0.005` on the **same `seeds 0..9`** (`n = 10` sequential vs `n = 10` parallel), extreme lock spikes vanish (`max` `761–2037 → 89–95`, `S|S` `≥10` `50.1% → 1.4%`), `B+S` `Bubble` swap bursts lengthen (`1.97 → 2.27`, `≥10` `5.3% → 9.3%`), lifting `B+S` swaps (`1824.7 → 1885.5`) and `B1` (`0.6290 → 0.6630 @ 42%`), while `S|S` swaps drop (`1103.3 → 1054.9`) and `B2` stays close (`B+S` `0.6900 → 0.6990`; `S|S` `0.6240 → 0.6100`).
+- **Boundaries:** `n = 20` runs per main composition (`n = 10` in sensitivity/sequential), executed on Linux rather than the authors' macOS (where mutex reacquisition behavior can differ), with inherently non-deterministic thread scheduling.
+
+---
+
 ## 4. Negative Results, Refuted Hypotheses, and Scope Limits
 
 1. **Hypothesis 6 refuted for standard ascending sorting:** in ascending sorting without frozen cells, `Selection` never moves backward or increases inversions. The pointer invariant (`0 ≤ pointer ≤ pos` and no value `> cell.value` to the left of `pointer`) is checked exhaustively on all reachable states of small arrays in [`tests/test_cells.py`](tests/test_cells.py) and confirmed by `swaps ≤ inversions` across every ascending run in experiments 06–09. Reverse-side `S` swaps appear *only* when opposing goals (`↑` vs `↓`) break the invariant (experiment 10).
@@ -296,7 +347,7 @@ At `5%` activity, two identical Bubble labels reach `0.592` (`Grid.MAIN / PAIRS`
 3. **Triple-mix gap remains open (`0.527` vs `0.62`):** neither single-step nor burst scheduling (`0.517 → 0.527` on `Grid.AUTHORS / AUTHORS`) reproduces the paper's `0.62 @ 22%`. Because the authors' script crashes on `100 / 3` and text erroneously cites a `0.5` starting level, the exact `N` and composition behind `0.62` cannot be determined from the repository.
 4. **`B+I` does not retain duplicate clusters:** on both `10×10` and `10×20` duplicates, `B+I` returns to `0.502` (`Grid.MAIN / PAIRS`) / `0.497` (`Grid.AUTHORS / AUTHORS`), matching `B|B` and `I|I` to the exact cell (`Δ = 0.000 [0.000, 0.000]`).
 5. **`selection_swap_equal = True` (`>`) breaks sorting completely:** `0` of `600` runs terminate (`100%` hit `max_swaps = 200 000`), stalling after `60–2731` swaps in infinite equal-value `S` ping-pong.
-6. **Authors' multithreaded Python code was not executed:** our check models Python thread scheduling deterministically via burst limits (`1, 5, 20, 100, 10 000`) rather than measuring OS/GIL thread switch runs directly in `cell_research`.
+6. **Authors' multithreaded code — Linux execution & OS/load boundaries:** we ran the authors' unmodified multithreaded code (commit `1fd2bd5`, `180` runs, Section 3.6) and measured real lock/swap bursts directly on Linux (`AMD Ryzen 5 3600`, Python `3.12.3`). However, thread scheduling is non-deterministic and sensitive to machine load (`I|I` `118.2 s` isolated vs `6.5 s` under load; on `seeds 0..9`, `B+S` `B1` `0.6290` parallel vs `0.6630` sequential), and we ran on Linux rather than the authors' macOS, where lock-reacquisition bias could yield different burst lengths (`n = 20` main / `n = 10` sensitivity).
 7. **Sample size (`100` seeds, not `1000`):** extended `1000`-seed series were not run. At `100` seeds, 95% bootstrap CI half-widths on peaks are `~0.01` against effects of `0.08–0.20`, and `0` of `1000` recolored series reached any chimeric mix peak (`p ≤ 0.001`).
 
 ---
@@ -323,20 +374,34 @@ python3 -m venv .venv
 .venv/bin/python -m experiments.stage5_duplicates --summary results/stage5_duplicates.json
 .venv/bin/python -m experiments.stage5_disorder   --summary results/stage5_disorder.json
 
-# 4. Regenerate all 12 figures (EN and RU) from JSON
+# 4. Regenerate all 14 figures (EN and RU) from JSON
 .venv/bin/python -m experiments.make_figures
 
 # 5. Run the full test suite (engine, metrics, stats, experiments, figures, report verification)
+#    Note: tests never execute experiments/authors_code/ and do not require the authors' repository.
 .venv/bin/python -m pytest -v
+
+# 6. (Optional) Reproduce Section 3.6 by running the authors' unmodified code externally
+#    The authors' repository is NOT bundled in this repo for licensing reasons.
+git clone https://github.com/Zhangtaining/cell_research /tmp/cell_research
+git -C /tmp/cell_research checkout 1fd2bd5
+python3 -m venv /tmp/authors_venv
+/tmp/authors_venv/bin/pip install numpy pillow matplotlib scipy seaborn pandas
+/tmp/authors_venv/bin/python -m experiments.authors_code.run_and_analyze \
+    --authors-repo /tmp/cell_research \
+    --work-dir /tmp/authors_code_work \
+    --out results/authors_code_run.json \
+    --verify --run --run-seq --analyze
 ```
 
 ### Seed Registry
 
 | Component | Seed / rule | Repeats |
 |---|---|---:|
-| All experiment runs (06–10) | `0..99` | 100 per setup |
+| All deterministic experiment runs (06–10) | `0..99` | 100 per setup |
 | Paired bootstrap (06, 07, 08, 09) | `20240105` | 10 000 |
 | Label recoloring (06, 07, 08, 09, 10) | `1` | 1 000 |
 | Stratified / in-block shuffling (07, 08, 09) | `7` | 200 per run |
 | Duplicate tie-break ranks (09, Block C2) | `SplitMix64(10 000 + seed)` | 1 per run |
 | Random opposing directions (10, Block C) | `SplitMix64(20 000 + seed)` | 1 per run |
+| Authors' multithreaded runs (Section 3.6, layout only) | `random.seed(0..19)` / `0..9` | 20 main / 10 sens & seq |

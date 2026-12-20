@@ -1,7 +1,7 @@
-"""Генерация 6 пар графиков для технического отчёта (задание 11).
+"""Генерация 7 пар графиков для технического отчёта (задания 11 и 13).
 
-Все числа наших опытов читаются строго из пяти готовых JSON в ``results/``.
-Цифры статьи Zhang, Goldstein, Levin (arXiv:2401.05375v1) собраны
+Все числа наших опытов и запуска кода авторов читаются строго из шести готовых JSON
+в ``results/``. Цифры статьи Zhang, Goldstein, Levin (arXiv:2401.05375v1) собраны
 в одном явном блоке ``PAPER`` с указанием страницы и рисунка. Те цифры ``PAPER``,
 которые продублированы в ``config.paper`` файлов ``stage5_bursts.json`` и
 ``stage5_duplicates.json``, сверяются с ними в ``tests/test_report.py``.
@@ -76,6 +76,7 @@ FIGURE_FILES = (
     "04_bursts_schedule.png",
     "05_duplicates_blocks.png",
     "06_opposing_goals.png",
+    "07_authors_code_run.png",
 )
 
 # Единая цветовая палитра (Okabe–Ito, читаемая при дальтонизме и на белом фоне).
@@ -891,6 +892,151 @@ def plot_06_opposing_goals(d10: dict, out_path: Path, lang: str, dpi: int) -> No
 
 
 # ---------------------------------------------------------------------------
+# График 07: запуск многопоточного кода авторов (authors_code_run.json)
+# ---------------------------------------------------------------------------
+
+
+def plot_07_authors_code_run(d12: dict, out_path: Path, lang: str, dpi: int) -> None:
+    fig, (ax_l, ax_r) = plt.subplots(
+        1, 2, figsize=(13.2, 5.4), gridspec_kw={"width_ratios": [1.0, 1.35], "wspace": 0.25}
+    )
+
+    main_s = d12["series"]["main_0.005"]["compositions"]
+    seq_s = d12["series"]["seq_0.005"]["compositions"]
+    ours_s4 = d12["our_project_comparison"]["stage4_baseline"]
+    ours_s5 = d12["our_project_comparison"]["stage5_bursts"]
+
+    # --- Левая панель: обмены S|S, B+S, I+S (наш @1, наш @5, код авторов паралл./послед., статья) ---
+    swap_comps = ("S|S", "B+S", "I+S")
+    xi_l = np.arange(len(swap_comps))
+    w = 0.20
+
+    s4_m = [ours_s4[c]["swaps_mean"] for c in swap_comps]
+    s4_e = [ours_s4[c]["swaps_std"] for c in swap_comps]
+    s5_m = [ours_s5[c]["5"]["swaps_mean"] for c in swap_comps]
+    s5_e = [ours_s5[c]["5"]["swaps_std"] for c in swap_comps]
+    ap_m = [main_s[c]["swaps"]["mean"] for c in swap_comps]
+    ap_e = [main_s[c]["swaps"]["std"] for c in swap_comps]
+
+    ax_l.bar(xi_l - 1.5 * w, s4_m, width=w, yerr=s4_e, capsize=2.5, color=C_SKY,
+             label=("Our engine @1 (n=100)" if lang == "en" else "Наш движок @1 (n=100)"))
+    ax_l.bar(xi_l - 0.5 * w, s5_m, width=w, yerr=s5_e, capsize=2.5, color=C_TEAL,
+             label=("Our burst @5 (n=100)" if lang == "en" else "Наш заход @5 (n=100)"))
+    ax_l.bar(xi_l + 0.5 * w, ap_m, width=w, yerr=ap_e, capsize=2.5, color=C_BLUE,
+             label=("Authors' code, parallel (n=20)" if lang == "en" else "Код авторов, паралл. (n=20)"))
+
+    seq_x = [i + 1.5 * w for i, c in enumerate(swap_comps) if c in seq_s]
+    seq_m = [seq_s[c]["swaps"]["mean"] for c in swap_comps if c in seq_s]
+    seq_e = [seq_s[c]["swaps"]["std"] for c in swap_comps if c in seq_s]
+    ax_l.bar(seq_x, seq_m, width=w, yerr=seq_e, capsize=2.5, color=C_GOLD, edgecolor="#8C5A00", linewidth=0.5,
+             label=("Authors' code, sequential (n=10)" if lang == "en" else "Код авторов, послед. (n=10)"))
+
+    paper_sw = [PAPER["swaps"][c]["value"] for c in swap_comps]
+    ax_l.scatter(xi_l, paper_sw, marker="D", s=46, color=C_RED, zorder=6,
+                 label=("Paper (Fig. 8B)" if lang == "en" else "Статья (рис. 8B)"))
+
+    # Подписи для S|S и B+S (код авторов паралл./послед.)
+    for i, c in enumerate(swap_comps):
+        ax_l.text(i + 0.5 * w, ap_m[i] + ap_e[i] + 35, f"{ap_m[i]:.0f}", ha="center", va="bottom",
+                  fontsize=7.6, color=C_BLUE, fontweight="bold")
+        if c in seq_s:
+            sm = seq_s[c]["swaps"]["mean"]
+            se = seq_s[c]["swaps"]["std"]
+            ax_l.text(i + 1.5 * w, sm + se + 35, f"{sm:.0f}", ha="center", va="bottom",
+                      fontsize=7.6, color="#8C5A00", fontweight="bold")
+
+    ax_l.set_xticks(xi_l)
+    ax_l.set_xticklabels([COMP_LABEL[lang][c] for c in swap_comps])
+    ax_l.set_ylim(0, 2250)
+    ax_l.set_ylabel("Swaps to sort (mean ± std)" if lang == "en" else "Обмены до сортировки (среднее ± std)")
+    ax_l.set_title(
+        "A. Swaps: authors' threads vs burst model & paper"
+        if lang == "en"
+        else "А. Обмены: потоки авторов против заходов и статьи",
+        fontweight="bold", fontsize=10.0,
+    )
+    ax_l.legend(loc="upper center", bbox_to_anchor=(0.5, -0.14), frameon=True, framealpha=0.92,
+                ncol=2, fontsize=7.6)
+
+    # --- Правая панель: пики B1 (средняя кривая) vs B2 (личный максимум) на коде авторов ---
+    all_comps = ("B+S", "B+I", "I+S", "B|B", "I|I", "S|S")
+    xi_r = np.arange(len(all_comps))
+    wr = 0.34
+
+    b1_m = [main_s[c]["authors_peaks"]["mean_curve_peak"] for c in all_comps]
+    b1_e = [main_s[c]["authors_peaks"]["mean_curve_peak_std"] for c in all_comps]
+    b2_m = [main_s[c]["authors_peaks"]["mean_frame_max"] for c in all_comps]
+    b2_e = [main_s[c]["authors_peaks"]["mean_frame_max_std"] for c in all_comps]
+
+    # Диапазон контрольных пиков статьи (0.57–0.65)
+    ctrl_lo = PAPER["control_range"]["low"]
+    ctrl_hi = PAPER["control_range"]["high"]
+    ax_r.axhspan(
+        ctrl_lo, ctrl_hi, color=C_RED, alpha=0.10, zorder=1,
+        label=(f"Paper text controls ({ctrl_lo:.2f}–{ctrl_hi:.2f})" if lang == "en"
+               else f"Контроли в тексте статьи ({ctrl_lo:.2f}–{ctrl_hi:.2f})"),
+    )
+    ax_r.axhline(0.49, color="black", linestyle=":", linewidth=1.0, zorder=2,
+                 label=("Random level AUTHORS (0.49)" if lang == "en" else "Случайный уровень AUTHORS (0.49)"))
+
+    bars1 = ax_r.bar(
+        xi_r - wr / 2, b1_m, width=wr, yerr=b1_e, capsize=2.5, color=C_BLUE, zorder=3,
+        label=("B1: mean-curve peak (n=20)" if lang == "en" else "B1: пик средней кривой (n=20)"),
+    )
+    bars2 = ax_r.bar(
+        xi_r + wr / 2, b2_m, width=wr, yerr=b2_e, capsize=2.5, color=C_ORANGE, zorder=3,
+        label=("B2: mean all-frame max (n=20)" if lang == "en" else "B2: средний личный макс. (n=20)"),
+    )
+
+    # Маркер последовательного B+S (B1)
+    bs_seq_b1 = seq_s["B+S"]["authors_peaks"]["mean_curve_peak"]
+    ax_r.scatter(
+        [0 - wr / 2], [bs_seq_b1], marker="^", s=54, color=C_GOLD, edgecolor="black", linewidth=0.7, zorder=6,
+        label=("B1 sequential B+S (n=10)" if lang == "en" else "B1 последоват. П+Выб (n=10)"),
+    )
+    ax_r.text(0 - wr / 2, bs_seq_b1 + 0.010, f"{bs_seq_b1:.3f}", ha="center", va="bottom",
+              fontsize=7.2, color="#8C5A00", fontweight="bold", zorder=7)
+
+    # Отметки пиков смесей статьи
+    mix_px = [0, 1, 2]
+    mix_py = [PAPER["peaks"][c]["value"] for c in ("B+S", "B+I", "I+S")]
+    ax_r.scatter(
+        mix_px, mix_py, marker="D", s=46, color=C_RED, zorder=6,
+        label=("Paper mix peaks (p. 14)" if lang == "en" else "Пики смесей статьи (с. 14)"),
+    )
+
+    for idx, (bar1, e1, bar2, e2) in enumerate(zip(bars1, b1_e, bars2, b2_e)):
+        h1 = bar1.get_height()
+        h2 = bar2.get_height()
+        ax_r.text(
+            bar1.get_x() + bar1.get_width() / 2, h1 - 0.014, f"{h1:.3f}",
+            ha="center", va="top", fontsize=7.0, color="white", fontweight="bold",
+            bbox=dict(facecolor=C_BLUE, edgecolor="none", pad=0.9), zorder=5,
+        )
+        ax_r.text(
+            bar2.get_x() + bar2.get_width() / 2, h2 + e2 + 0.008, f"{h2:.3f}",
+            ha="center", va="bottom", fontsize=7.2, color="#7A3300", fontweight="bold", zorder=5,
+        )
+
+    ax_r.axvline(2.5, color=C_GRAY, linestyle="--", linewidth=0.9, alpha=0.6)
+    ax_r.set_xticks(xi_r)
+    ax_r.set_xticklabels([COMP_LABEL[lang][c] for c in all_comps])
+    ax_r.set_ylim(0.42, 0.785)
+    ax_r.set_ylabel("Aggregation (Grid.AUTHORS / AUTHORS)" if lang == "en" else "Агрегация (Grid.AUTHORS / AUTHORS)")
+    ax_r.set_title(
+        "B. Authors' own peak functions on authors' runs (mean ± std, no CI)"
+        if lang == "en"
+        else "Б. Функции пика авторов на их же прогонах (среднее ± std, без ДИ)",
+        fontweight="bold", fontsize=9.8,
+    )
+    ax_r.legend(loc="upper center", bbox_to_anchor=(0.5, -0.14), frameon=True, framealpha=0.92,
+                ncol=2, fontsize=7.4)
+
+    fig.subplots_adjust(left=0.07, right=0.98, top=0.90, bottom=0.26)
+    _save(fig, out_path, dpi)
+
+
+# ---------------------------------------------------------------------------
 # Главная точка входа
 # ---------------------------------------------------------------------------
 
@@ -902,13 +1048,14 @@ def generate_all(
     dpi: int = 200,
     langs: Sequence[str] = ("en", "ru"),
 ) -> list[Path]:
-    """Создать все 6 пар графиков в ``out_dir/<lang>/`` из пяти JSON в ``results_dir``."""
+    """Создать все 7 пар графиков в ``out_dir/<lang>/`` из шести JSON в ``results_dir``."""
     _apply_style()
     d4 = _load_json(results_dir / "stage4_baseline.json")
     d7 = _load_json(results_dir / "stage5_mobility.json")
     d8 = _load_json(results_dir / "stage5_bursts.json")
     d9 = _load_json(results_dir / "stage5_duplicates.json")
     d10 = _load_json(results_dir / "stage5_disorder.json")
+    d12 = _load_json(results_dir / "authors_code_run.json")
 
     builders = (
         ("01_baseline_curves.png", plot_01_baseline, d4),
@@ -917,6 +1064,7 @@ def generate_all(
         ("04_bursts_schedule.png", plot_04_bursts, d8),
         ("05_duplicates_blocks.png", plot_05_duplicates, d9),
         ("06_opposing_goals.png", plot_06_opposing_goals, d10),
+        ("07_authors_code_run.png", plot_07_authors_code_run, d12),
     )
 
     created: list[Path] = []

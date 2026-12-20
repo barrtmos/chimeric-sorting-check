@@ -1,16 +1,18 @@
-"""Проверки графиков и технического отчёта (задание 11).
+"""Проверки графиков и технического отчёта (задания 11 и 13).
 
 Проверяются:
 1. Совпадение блока ``PAPER`` в ``experiments/make_figures.py`` с ``config.paper`` в JSON
    и наличие явного источника (страница/рисунок) у каждой цифры статьи.
-2. Генерация всех 12 непустых PNG (EN и RU) во временный каталог и наличие готовых
+2. Генерация всех 14 непустых PNG (EN и RU) во временный каталог и наличие готовых
    графиков в ``results/figures/``.
 3. Целостность всех локальных ссылок и картинок в ``REPORT.md`` и ``REPORT.ru.md``,
-   соблюдение правил записи (``p ≤ 0.001``, отсутствие ссылок на файлы приватного хаба
-   и неподтверждённых формулировок).
-4. Якорная программная сверка реестра ключевых цифр (только пути в JSON + якорь строки
+   соблюдение правил записи (``p ≤ 0.001``, отсутствие ссылок на файлы/пути приватного
+   хаба и неподтверждённых формулировок).
+4. Якорная программная сверка реестра ключевых цифр (только пути в 6 JSON + якорь строки
    таблицы/фразы, поиск отдельного числа по границам цифр) и мутационная самопроверка,
    что искажение числа в его строке действительно роняет тест.
+
+Тесты не запускают ``experiments/authors_code/`` и не требуют копии репозитория авторов.
 """
 
 from __future__ import annotations
@@ -39,6 +41,7 @@ JSON_FILES = (
     "stage5_bursts.json",
     "stage5_duplicates.json",
     "stage5_disorder.json",
+    "authors_code_run.json",
 )
 
 
@@ -83,10 +86,10 @@ def test_paper_block_has_sources_and_matches_json_config(jsons: dict[str, dict])
 # ---------------------------------------------------------------------------
 
 
-def test_make_figures_generates_all_12_pngs(tmp_path: Path, jsons: dict[str, dict]) -> None:
+def test_make_figures_generates_all_14_pngs(tmp_path: Path, jsons: dict[str, dict]) -> None:
     out_dir = tmp_path / "figures"
     created = generate_all(RESULTS, out_dir, dpi=110)
-    assert len(created) == 12
+    assert len(created) == 14
     assert stat.S_IMODE(out_dir.stat().st_mode) == 0o755
     for lang in ("en", "ru"):
         assert stat.S_IMODE((out_dir / lang).stat().st_mode) == 0o755
@@ -150,8 +153,18 @@ def test_report_links_images_and_conventions(report_path: Path, lang: str, other
     assert "30 вариантов" not in low and "30 setups" not in low
 
 
-def test_make_figures_does_not_reference_private_hub_pdf() -> None:
-    assert "st_levin.pdf" not in MAKE_FIGURES.read_text(encoding="utf-8").lower()
+def test_make_figures_and_authors_artifacts_have_no_private_hub_refs() -> None:
+    targets = [
+        MAKE_FIGURES,
+        RESULTS / "authors_code_run.json",
+        ROOT / "experiments" / "authors_code" / "worker.py",
+        ROOT / "experiments" / "authors_code" / "run_and_analyze.py",
+    ]
+    for path in targets:
+        assert path.is_file(), path
+        low = path.read_text(encoding="utf-8").lower()
+        assert "st_levin.pdf" not in low, path
+        assert "sorting-morphogenesis-check" not in low, path
 
 
 # ---------------------------------------------------------------------------
@@ -467,6 +480,78 @@ KEY_REGISTRY: tuple[KeyEntry, ...] = (
              "#### Stop Reasons", "**Selection pointer breakdown", "#### Причины остановки", "**Поломка указателя Выбора"),
     KeyEntry("10: A:S↑+B↓@1 pointers outside", "stage5_disorder.json", lambda d: _get(d, ("setups", "A:S↑+B↓@1", "stop", "activity_mean", "selection_pointer_outside")), 1, "float",
              "#### Stop Reasons", "**Selection pointer breakdown", "#### Причины остановки", "**Поломка указателя Выбора"),
+
+    # --- Задание 12 / Раздел 3.6: authors_code_run.json ---
+    KeyEntry("12: total completed runs", "authors_code_run.json", lambda d: d["run_summary"]["completed_ok"] + d["run_summary_sequential"]["completed_ok"], 0, "int",
+             "### 3.6", "**Data:** [`results/authors_code_run.json`]", "### 3.6", "**Данные:** [`results/authors_code_run.json`]"),
+    KeyEntry("12: main B+S swaps", "authors_code_run.json", lambda d: _get(d, ("series", "main_0.005", "compositions", "B+S", "swaps", "mean")), 1, "float",
+             "#### Swaps and Peaks on Authors' Code", "| `main_0.005` `B+S`", "#### Обмены и пики на коде авторов", "| `main_0.005` `B+S`"),
+    KeyEntry("12: main B+S B1 peak", "authors_code_run.json", lambda d: _get(d, ("series", "main_0.005", "compositions", "B+S", "authors_peaks", "mean_curve_peak")), 4, "float",
+             "#### Swaps and Peaks on Authors' Code", "| `main_0.005` `B+S`", "#### Обмены и пики на коде авторов", "| `main_0.005` `B+S`"),
+    KeyEntry("12: main B+S B2 fmax", "authors_code_run.json", lambda d: _get(d, ("series", "main_0.005", "compositions", "B+S", "authors_peaks", "mean_frame_max")), 4, "float",
+             "#### Swaps and Peaks on Authors' Code", "| `main_0.005` `B+S`", "#### Обмены и пики на коде авторов", "| `main_0.005` `B+S`"),
+    KeyEntry("12: main B+I swaps", "authors_code_run.json", lambda d: _get(d, ("series", "main_0.005", "compositions", "B+I", "swaps", "mean")), 1, "float",
+             "#### Swaps and Peaks on Authors' Code", "| `main_0.005` `B+I`", "#### Обмены и пики на коде авторов", "| `main_0.005` `B+I`"),
+    KeyEntry("12: main B+I B1 peak", "authors_code_run.json", lambda d: _get(d, ("series", "main_0.005", "compositions", "B+I", "authors_peaks", "mean_curve_peak")), 4, "float",
+             "#### Swaps and Peaks on Authors' Code", "| `main_0.005` `B+I`", "#### Обмены и пики на коде авторов", "| `main_0.005` `B+I`"),
+    KeyEntry("12: main B+I B2 fmax", "authors_code_run.json", lambda d: _get(d, ("series", "main_0.005", "compositions", "B+I", "authors_peaks", "mean_frame_max")), 4, "float",
+             "#### Swaps and Peaks on Authors' Code", "| `main_0.005` `B+I`", "#### Обмены и пики на коде авторов", "| `main_0.005` `B+I`"),
+    KeyEntry("12: main I+S swaps", "authors_code_run.json", lambda d: _get(d, ("series", "main_0.005", "compositions", "I+S", "swaps", "mean")), 1, "float",
+             "#### Swaps and Peaks on Authors' Code", "| `main_0.005` `I+S`", "#### Обмены и пики на коде авторов", "| `main_0.005` `I+S`"),
+    KeyEntry("12: main I+S B1 peak", "authors_code_run.json", lambda d: _get(d, ("series", "main_0.005", "compositions", "I+S", "authors_peaks", "mean_curve_peak")), 4, "float",
+             "#### Swaps and Peaks on Authors' Code", "| `main_0.005` `I+S`", "#### Обмены и пики на коде авторов", "| `main_0.005` `I+S`"),
+    KeyEntry("12: main I+S B2 fmax", "authors_code_run.json", lambda d: _get(d, ("series", "main_0.005", "compositions", "I+S", "authors_peaks", "mean_frame_max")), 4, "float",
+             "#### Swaps and Peaks on Authors' Code", "| `main_0.005` `I+S`", "#### Обмены и пики на коде авторов", "| `main_0.005` `I+S`"),
+    KeyEntry("12: main B|B B1 peak", "authors_code_run.json", lambda d: _get(d, ("series", "main_0.005", "compositions", "B|B", "authors_peaks", "mean_curve_peak")), 4, "float",
+             "#### Swaps and Peaks on Authors' Code", "| `main_0.005` `B\\|B`", "#### Обмены и пики на коде авторов", "| `main_0.005` `B\\|B`"),
+    KeyEntry("12: main B|B B2 fmax", "authors_code_run.json", lambda d: _get(d, ("series", "main_0.005", "compositions", "B|B", "authors_peaks", "mean_frame_max")), 4, "float",
+             "#### Swaps and Peaks on Authors' Code", "| `main_0.005` `B\\|B`", "#### Обмены и пики на коде авторов", "| `main_0.005` `B\\|B`"),
+    KeyEntry("12: main I|I B1 peak", "authors_code_run.json", lambda d: _get(d, ("series", "main_0.005", "compositions", "I|I", "authors_peaks", "mean_curve_peak")), 4, "float",
+             "#### Swaps and Peaks on Authors' Code", "| `main_0.005` `I\\|I`", "#### Обмены и пики на коде авторов", "| `main_0.005` `I\\|I`"),
+    KeyEntry("12: main I|I B2 fmax", "authors_code_run.json", lambda d: _get(d, ("series", "main_0.005", "compositions", "I|I", "authors_peaks", "mean_frame_max")), 4, "float",
+             "#### Swaps and Peaks on Authors' Code", "| `main_0.005` `I\\|I`", "#### Обмены и пики на коде авторов", "| `main_0.005` `I\\|I`"),
+    KeyEntry("12: main S|S swaps", "authors_code_run.json", lambda d: _get(d, ("series", "main_0.005", "compositions", "S|S", "swaps", "mean")), 1, "float",
+             "#### Swaps and Peaks on Authors' Code", "| `main_0.005` `S\\|S`", "#### Обмены и пики на коде авторов", "| `main_0.005` `S\\|S`"),
+    KeyEntry("12: main S|S B1 peak", "authors_code_run.json", lambda d: _get(d, ("series", "main_0.005", "compositions", "S|S", "authors_peaks", "mean_curve_peak")), 4, "float",
+             "#### Swaps and Peaks on Authors' Code", "| `main_0.005` `S\\|S`", "#### Обмены и пики на коде авторов", "| `main_0.005` `S\\|S`"),
+    KeyEntry("12: main S|S B2 fmax", "authors_code_run.json", lambda d: _get(d, ("series", "main_0.005", "compositions", "S|S", "authors_peaks", "mean_frame_max")), 4, "float",
+             "#### Swaps and Peaks on Authors' Code", "| `main_0.005` `S\\|S`", "#### Обмены и пики на коде авторов", "| `main_0.005` `S\\|S`"),
+    KeyEntry("12: seq B+S swaps", "authors_code_run.json", lambda d: _get(d, ("series", "seq_0.005", "compositions", "B+S", "swaps", "mean")), 1, "float",
+             "#### Swaps and Peaks on Authors' Code", "| `seq_0.005` `B+S`", "#### Обмены и пики на коде авторов", "| `seq_0.005` `B+S`"),
+    KeyEntry("12: seq B+S B1 peak", "authors_code_run.json", lambda d: _get(d, ("series", "seq_0.005", "compositions", "B+S", "authors_peaks", "mean_curve_peak")), 4, "float",
+             "#### Swaps and Peaks on Authors' Code", "| `seq_0.005` `B+S`", "#### Обмены и пики на коде авторов", "| `seq_0.005` `B+S`"),
+    KeyEntry("12: seq B+S B2 fmax", "authors_code_run.json", lambda d: _get(d, ("series", "seq_0.005", "compositions", "B+S", "authors_peaks", "mean_frame_max")), 4, "float",
+             "#### Swaps and Peaks on Authors' Code", "| `seq_0.005` `B+S`", "#### Обмены и пики на коде авторов", "| `seq_0.005` `B+S`"),
+    KeyEntry("12: seq S|S swaps", "authors_code_run.json", lambda d: _get(d, ("series", "seq_0.005", "compositions", "S|S", "swaps", "mean")), 1, "float",
+             "#### Swaps and Peaks on Authors' Code", "| `seq_0.005` `S\\|S`", "#### Обмены и пики на коде авторов", "| `seq_0.005` `S\\|S`"),
+    KeyEntry("12: seq S|S B2 fmax", "authors_code_run.json", lambda d: _get(d, ("series", "seq_0.005", "compositions", "S|S", "authors_peaks", "mean_frame_max")), 4, "float",
+             "#### Swaps and Peaks on Authors' Code", "| `seq_0.005` `S\\|S`", "#### Обмены и пики на коде авторов", "| `seq_0.005` `S\\|S`"),
+    KeyEntry("12: sens_0.0005 B+S B2 fmax", "authors_code_run.json", lambda d: _get(d, ("series", "sens_0.0005", "compositions", "B+S", "authors_peaks", "mean_frame_max")), 4, "float",
+             "#### Swaps and Peaks on Authors' Code", "| `sens_0.0005` `B+S`", "#### Обмены и пики на коде авторов", "| `sens_0.0005` `B+S`"),
+    KeyEntry("12: sens_0.05 S|S swaps", "authors_code_run.json", lambda d: _get(d, ("series", "sens_0.05", "compositions", "S|S", "swaps", "mean")), 1, "float",
+             "#### Swaps and Peaks on Authors' Code", "| `sens_0.05` `S\\|S`", "#### Обмены и пики на коде авторов", "| `sens_0.05` `S\\|S`"),
+    KeyEntry("12: main B+S Bubble consec swaps", "authors_code_run.json", lambda d: _get(d, ("series", "main_0.005", "compositions", "B+S", "thread_bursts", "consecutive_swap_bursts", "by_type", "Bubble", "mean")), 2, "float",
+             "#### Measured Thread Bursts", "| `main_0.005` `B+S` | `Bubble` |", "#### Измеренные серии потоков", "| `main_0.005` `B+S` | `Bubble` |"),
+    KeyEntry("12: main B+S Bubble consec >=10", "authors_code_run.json", lambda d: _get(d, ("series", "main_0.005", "compositions", "B+S", "thread_bursts", "consecutive_swap_bursts", "by_type", "Bubble", "share_events_in_ge10")), 1, "percent",
+             "#### Measured Thread Bursts", "| `main_0.005` `B+S` | `Bubble` |", "#### Измеренные серии потоков", "| `main_0.005` `B+S` | `Bubble` |"),
+    KeyEntry("12: main I|I consec swaps", "authors_code_run.json", lambda d: _get(d, ("series", "main_0.005", "compositions", "I|I", "thread_bursts", "consecutive_swap_bursts", "by_type", "Insertion", "mean")), 2, "float",
+             "#### Measured Thread Bursts", "| `main_0.005` `I\\|I` | `Insertion` |", "#### Измеренные серии потоков", "| `main_0.005` `I\\|I` | `Insertion` |"),
+    KeyEntry("12: seq B+S Bubble consec swaps", "authors_code_run.json", lambda d: _get(d, ("series", "seq_0.005", "compositions", "B+S", "thread_bursts", "consecutive_swap_bursts", "by_type", "Bubble", "mean")), 2, "float",
+             "#### Measured Thread Bursts", "| `seq_0.005` `B+S` | `Bubble` |", "#### Измеренные серии потоков", "| `seq_0.005` `B+S` | `Bubble` |"),
+    KeyEntry("12: seq B+S Bubble consec >=10", "authors_code_run.json", lambda d: _get(d, ("series", "seq_0.005", "compositions", "B+S", "thread_bursts", "consecutive_swap_bursts", "by_type", "Bubble", "share_events_in_ge10")), 1, "percent",
+             "#### Measured Thread Bursts", "| `seq_0.005` `B+S` | `Bubble` |", "#### Измеренные серии потоков", "| `seq_0.005` `B+S` | `Bubble` |"),
+    KeyEntry("12: seq S|S lock >=10", "authors_code_run.json", lambda d: _get(d, ("series", "seq_0.005", "compositions", "S|S", "thread_bursts", "lock_acquisitions", "by_type", "Selection", "share_events_in_ge10")), 1, "percent",
+             "#### Measured Thread Bursts", "| `seq_0.005` `S\\|S` | `Selection` |", "#### Измеренные серии потоков", "| `seq_0.005` `S\\|S` | `Selection` |"),
+    KeyEntry("12: main B+S first10 swaps", "authors_code_run.json", lambda d: _get(d, ("series", "main_0.005", "compositions", "B+S", "first_10", "swaps_mean")), 1, "float",
+             "#### Measured Thread Bursts", "**Sensitivity to switch interval vs machine load:**", "#### Измеренные серии потоков", "**Чувствительность к интервалу переключения и нагрузке машины:**"),
+    KeyEntry("12: main B+S first10 B1", "authors_code_run.json", lambda d: _get(d, ("series", "main_0.005", "compositions", "B+S", "first_10", "mean_curve_peak")), 4, "float",
+             "#### Measured Thread Bursts", "**Sensitivity to switch interval vs machine load:**", "#### Измеренные серии потоков", "**Чувствительность к интервалу переключения и нагрузке машины:**"),
+    KeyEntry("12: main B+S first10 B2", "authors_code_run.json", lambda d: _get(d, ("series", "main_0.005", "compositions", "B+S", "first_10", "mean_frame_max")), 4, "float",
+             "#### Measured Thread Bursts", "**Sensitivity to switch interval vs machine load:**", "#### Измеренные серии потоков", "**Чувствительность к интервалу переключения и нагрузке машины:**"),
+    KeyEntry("12: main S|S first10 swaps", "authors_code_run.json", lambda d: _get(d, ("series", "main_0.005", "compositions", "S|S", "first_10", "swaps_mean")), 1, "float",
+             "#### Measured Thread Bursts", "**Sensitivity to switch interval vs machine load:**", "#### Измеренные серии потоков", "**Чувствительность к интервалу переключения и нагрузке машины:**"),
+    KeyEntry("12: main S|S first10 B2", "authors_code_run.json", lambda d: _get(d, ("series", "main_0.005", "compositions", "S|S", "first_10", "mean_frame_max")), 4, "float",
+             "#### Measured Thread Bursts", "**Sensitivity to switch interval vs machine load:**", "#### Измеренные серии потоков", "**Чувствительность к интервалу переключения и нагрузке машины:**"),
 )
 
 
@@ -536,13 +621,20 @@ def test_anchored_check_catches_corrupted_numbers(jsons: dict[str, dict]) -> Non
         errs = _check_registry(mutated, jsons, lang="en")
         assert any(expected_label in e for e in errs), (expected_label, errs)
 
-    # 3. Искажение 7.35 -> 7.4 в русской версии.
+    # 3. Искажение 7.35 -> 7.4 в русской версии и искажение цифры раздела 3.6 (1093.2 -> 1094.2).
     mutated_ru = "\n".join(
         line.replace("7.35", "7.4", 1) if line.startswith("- `B+I+S @") else line
         for line in ru_text.splitlines()
     )
     errs_ru = _check_registry(mutated_ru, jsons, lang="ru")
     assert any("06: B+I+S S max run length" in e for e in errs_ru), errs_ru
+
+    mutated_36 = "\n".join(
+        line.replace("1093.2", "1094.2", 1) if line.startswith("| `main_0.005` `S\\|S`") else line
+        for line in en_text.splitlines()
+    )
+    errs_36 = _check_registry(mutated_36, jsons, lang="en")
+    assert any("12: main S|S swaps" in e for e in errs_36), errs_36
 
 
 def test_disorder_null_edge_case_is_explicitly_documented(jsons: dict[str, dict]) -> None:
