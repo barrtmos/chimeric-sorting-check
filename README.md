@@ -2,6 +2,8 @@
 
 # Michael Levin's Chimeric Arrays: An Independent Check
 
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25523581.svg)](https://doi.org/10.5281/zenodo.25523581)
+
 An independent and deterministic check of the second part of *Taining Zhang, Adam Goldstein, Michael Levin — "Classical Sorting Algorithms as a Model of Morphogenesis"* ([arXiv:2401.05375](https://arxiv.org/abs/2401.05375), *Adaptive Behavior* 2025) — **chimeric arrays**. A follow-up to [morphogenesis-in-bubble-sort](https://github.com/barrtmos/morphogenesis-in-bubble-sort), which checked the first part of the paper on Bubble Sort.
 
 > **The idea in 20 seconds:** the same line of 100 children sorting themselves by height, but now each child has its own "habit" — an **algotype**: some act like Bubble Sort, others like Insertion Sort, others like Selection Sort. A child knows neither its own habit nor its neighbors'; there is no "stick with your own kind" rule anywhere. The authors report that during sorting, children with the same habit temporarily cluster together, and they view this as behavior that is not written in the code.
@@ -48,6 +50,7 @@ All five experiments are done, and the authors' own multithreaded code has been 
 ├── REPORT.md                  # Technical report: results, figures, discrepancies, reproduction (English)
 ├── REPORT.ru.md               # Technical report (Russian)
 ├── LICENSE                    # MIT license
+├── CITATION.cff               # Citation metadata
 ├── requirements.txt           # Pinned Python package versions
 │
 ├── src/

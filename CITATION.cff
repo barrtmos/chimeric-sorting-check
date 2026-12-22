@@ -7,6 +7,7 @@ authors:
   - name: barrtmos
     website: "https://github.com/barrtmos"
 version: 1.0.0
+doi: 10.5281/zenodo.25523581
 date-released: 2026-12-22
 license: MIT
 repository-code: "https://github.com/barrtmos/chimeric-sorting-check"
